@@ -680,9 +680,40 @@ export default function CoachesPage() {
         };
       });
 
-      setCoaches(finalCoachData);
+      const KYC_PRIORITY: Record<string, number> = {
+        approved: 4,
+        rejected: 3,
+        under_review: 2,
+        pending: 1,
+      };
+      const dedupedByUser: any[] = [];
+      const userIndexMap = new Map<string, number>();
+      for (const item of finalCoachData) {
+        const rawUserId =
+          typeof item.userId === 'object' ? (item.userId?._id || item.userId?.id) :
+          (item.userId || (typeof item.user === 'object' ? (item.user?._id || item.user?.id) : item.user));
+        const userKey = rawUserId ? String(rawUserId) : '';
+        if (!userKey) {
+          dedupedByUser.push(item);
+          continue;
+        }
+        const existingIdx = userIndexMap.get(userKey);
+        if (existingIdx === undefined) {
+          userIndexMap.set(userKey, dedupedByUser.length);
+          dedupedByUser.push(item);
+        } else {
+          const existing = dedupedByUser[existingIdx];
+          const existingScore = KYC_PRIORITY[existing.kyc] || 0;
+          const nextScore = KYC_PRIORITY[item.kyc] || 0;
+          if (nextScore > existingScore) {
+            dedupedByUser[existingIdx] = item;
+          }
+        }
+      }
 
-      const apps = finalCoachData.filter((c: any) => c.kyc === 'under_review' || c.kyc === 'pending');
+      setCoaches(dedupedByUser);
+
+      const apps = dedupedByUser.filter((c: any) => c.kyc === 'under_review' || c.kyc === 'pending');
       setApps(apps);
     } catch (err: any) {
       console.warn('Failed to load coaches:', err?.message || err);
@@ -818,25 +849,22 @@ export default function CoachesPage() {
         try {
           await approveKyc(id, indPrice, grpPrice);
         } catch (err: any) {
-          const msg = String(err?.message || '');
-          if (err?.status === 409 && /already|approved/i.test(msg)) {
-            markCoachApprovedInState();
-            await load();
-            return;
+          if (err?.status === 409) {
+            const detailRes = await getAdminCoach(id).catch(() => null);
+            const detail = detailRes?.data || detailRes?.coach || detailRes;
+            const serverKyc = detail ? resolveCoachKyc(detail) : '';
+            if (serverKyc === 'approved' || /already|approved/i.test(String(err?.message || ''))) {
+              markCoachApprovedInState();
+              await load();
+              return;
+            }
           }
           throw err;
         }
       }
 
-      if (indPrice > 0 || grpPrice > 0) {
-        await updateAdminCoach(id, {
-          individualPrice: indPrice,
-          groupPricePerPerson: grpPrice,
-        }).catch(() => {});
-      }
-
       markCoachApprovedInState();
-      load();
+      await load();
     } catch (err: any) {
       setApproveErrors({ submit: err?.message || 'Approval failed (HTTP 409)' });
     } finally {
@@ -919,9 +947,10 @@ export default function CoachesPage() {
     }
     try {
       await rejectKyc(id, reason);
-      setCoaches(prev => prev.map(c => (c.id === id || (c as any)._id === id) ? { ...c, kyc: 'rejected', isActive: false } : c));
+      setCoaches(prev => prev.map(c => (c.id === id || (c as any)._id === id) ? { ...c, kyc: 'rejected', kycStatus: 'rejected', isActive: false } : c));
       setApps(prev => prev.filter(a => (a.id || a._id) !== id));
       setRejectModal(null);
+      load();
     } catch (err: any) {
       alert(err.message || 'Rejection failed');
     }
@@ -936,8 +965,10 @@ export default function CoachesPage() {
     }
     try {
       await banCoach(id, reason);
-      setCoaches(prev => prev.map(c => c.id === id ? { ...c, isActive: false } : c));
+      setCoaches(prev => prev.map(c => (c.id === id || (c as any)._id === id) ? { ...c, isActive: false } : c));
+      setApps(prev => prev.filter(a => (a.id || a._id) !== id));
       setBanModal(null);
+      load();
     } catch (err: any) {
       alert(err.message || 'Ban failed');
     }
