@@ -39,6 +39,17 @@ function fmt(n?: number) {
   return '₹' + n.toLocaleString('en-IN');
 }
 
+const resolveCoachKyc = (c: any): string => {
+  const candidates = [
+    c?.kycStatus,
+    typeof c?.kyc === 'object' ? c?.kyc?.status : c?.kyc,
+    c?.profile?.kycStatus,
+    typeof c?.profile?.kyc === 'object' ? c?.profile?.kyc?.status : c?.profile?.kyc,
+  ];
+  const found = candidates.find(v => typeof v === 'string' && v.trim() !== '');
+  return String(found || 'pending').toLowerCase().trim();
+};
+
 const getInitials = (name?: string) => {
   if (!name) return 'U';
   return name.trim().split(/\s+/).map(n => n[0] || '').join('').slice(0, 2).toUpperCase() || 'U';
@@ -479,7 +490,7 @@ export default function CoachesPage() {
     requestedGroupPricePerPerson: number;
     documents: Array<{ label: string; url: string; publicId?: string; isImage: boolean }>;
   } | null>(null);
-  const [approveErrors, setApproveErrors] = useState<{ individualPrice?: string; groupPricePerPerson?: string }>({});
+  const [approveErrors, setApproveErrors] = useState<{ individualPrice?: string; groupPricePerPerson?: string; submit?: string }>({});
   const [approving, setApproving] = useState(false);
 
   const [pricingModal, setPricingModal] = useState<{
@@ -515,7 +526,7 @@ export default function CoachesPage() {
     const coachEmail = getCoachEmail(coach);
     const initialDocs = getCoachKycDocuments(coach);
 
-    const coachKyc = String(coach.kyc || coach.kycStatus || coach.profile?.kyc || 'pending').toLowerCase();
+    const coachKyc = resolveCoachKyc(coach);
 
     setApproveErrors({});
     setApproveModal({
@@ -537,7 +548,7 @@ export default function CoachesPage() {
       if (detail) {
         const freshEmail = getCoachEmail(detail) || coachEmail;
         const freshPhone = getCoachPhone(detail) || coachPhone;
-        const freshKyc = String(detail.kyc || detail.kycStatus || detail.profile?.kyc || coachKyc).toLowerCase();
+        const freshKyc = resolveCoachKyc(detail) || coachKyc;
         const freshInd = getCoachIndPrice(detail) || indPrice;
         const freshGrp = getCoachGrpPrice(detail) || grpPrice;
         const freshReqInd = getCoachRequestedIndPrice(detail) || freshInd;
@@ -631,7 +642,7 @@ export default function CoachesPage() {
 
       const finalCoachData = uniqueList.map((c: any) => {
         const id = c.id || c._id;
-        const kyc = (c.kyc || c.kycStatus || c.profile?.kyc || 'pending').toLowerCase();
+        const kyc = resolveCoachKyc(c);
         const phone = getCoachPhone(c);
         const email = getCoachEmail(c);
 
@@ -664,7 +675,8 @@ export default function CoachesPage() {
             groupPricePerPerson: grpPrice,
           },
           kyc,
-          isActive: c.isActive ?? (kyc === 'approved')
+          kycStatus: kyc,
+          isActive: kyc === 'approved' ? (c.isActive !== false) : (c.isActive ?? false)
         };
       });
 
@@ -775,18 +787,11 @@ export default function CoachesPage() {
 
     setApproveErrors({});
 
-    try {
-      setApproving(true);
-      await approveKyc(id, indPrice, grpPrice);
-
-      await updateAdminCoach(id, {
-        individualPrice: indPrice,
-        groupPricePerPerson: grpPrice,
-      }).catch(() => {});
-
+    const markCoachApprovedInState = () => {
       setCoaches(prev => prev.map(c => (c.id === id || (c as any)._id === id) ? {
         ...c,
         kyc: 'approved',
+        kycStatus: 'approved',
         isActive: true,
         individualPrice: indPrice,
         groupPricePerPerson: grpPrice,
@@ -803,12 +808,37 @@ export default function CoachesPage() {
           groupPricePerPerson: grpPrice,
         }
       } : c));
-
       setApps(prev => prev.filter(a => (a.id || a._id) !== id));
       setApproveModal(null);
+    };
+
+    try {
+      setApproving(true);
+      if (approveModal.kyc !== 'approved') {
+        try {
+          await approveKyc(id, indPrice, grpPrice);
+        } catch (err: any) {
+          const msg = String(err?.message || '');
+          if (err?.status === 409 && /already|approved/i.test(msg)) {
+            markCoachApprovedInState();
+            await load();
+            return;
+          }
+          throw err;
+        }
+      }
+
+      if (indPrice > 0 || grpPrice > 0) {
+        await updateAdminCoach(id, {
+          individualPrice: indPrice,
+          groupPricePerPerson: grpPrice,
+        }).catch(() => {});
+      }
+
+      markCoachApprovedInState();
       load();
     } catch (err: any) {
-      alert(err.message || 'Approval failed');
+      setApproveErrors({ submit: err?.message || 'Approval failed (HTTP 409)' });
     } finally {
       setApproving(false);
     }
@@ -1554,6 +1584,12 @@ export default function CoachesPage() {
             )}
           </div>
 
+          {approveErrors.submit && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
+              {approveErrors.submit}
+            </div>
+          )}
+
           <div className="flex items-center justify-between gap-2 pt-3 border-t border-gray-100">
             <Button
               variant="outline"
@@ -1567,15 +1603,21 @@ export default function CoachesPage() {
             </Button>
             <div className="flex items-center gap-2">
               <Button variant="outline" onClick={() => setApproveModal(null)}>Cancel</Button>
-              <Button
-                variant="primary"
-                disabled={approving}
-                className="font-bold px-4 text-xs h-9 shadow-xs"
-                onClick={handleApproveConfirm}
-              >
-                <CheckCircle className="h-3.5 w-3.5 mr-1.5" />
-                {approving ? 'Verifying...' : 'Approve & Verify KYC'}
-              </Button>
+              {approveModal?.kyc === 'approved' ? (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold">
+                  <CheckCircle className="h-3.5 w-3.5" /> KYC Approved
+                </span>
+              ) : (
+                <Button
+                  variant="primary"
+                  disabled={approving}
+                  className="font-bold px-4 text-xs h-9 shadow-xs"
+                  onClick={handleApproveConfirm}
+                >
+                  <CheckCircle className="h-3.5 w-3.5 mr-1.5" />
+                  {approving ? 'Verifying...' : 'Approve & Verify KYC'}
+                </Button>
+              )}
             </div>
           </div>
         </div>
