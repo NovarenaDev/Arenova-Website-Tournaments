@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { TrendingUp, Users, UserCheck, CalendarDays, Wallet, Star, Medal, CheckCircle, Clock, AlertTriangle, MessageSquare } from 'lucide-react';
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
 import { StatCard, Card, CardHeader, CardTitle, CardContent, ProgressBar, Badge, Button, Avatar, DashboardSkeleton } from '../../components/ui';
-import { getDashboard, getAdminReviews, getAdminWithdrawals, getAdminBookings, getEnquiryStats, extractDataList } from '../../api';
+import { getDashboard, getAdminReviews, getAdminWithdrawals, getAdminBookings, getEnquiryStats, extractDataList, getAdminOperationsSummaryV2, getAdminCutoverPreflightV2 } from '../../api';
 
 const statusMap: Record<string, string> = {
   confirmed: 'badge-green',
@@ -44,6 +44,8 @@ export default function DashboardPage() {
   const [pendingPayoutsCount, setPendingPayoutsCount] = useState(0);
   const [newEnquiryCount, setNewEnquiryCount] = useState(0);
   const [bookings, setBookings] = useState<any[]>([]);
+  const [opsSummary, setOpsSummary] = useState<any>(null);
+  const [cutoverPreflight, setCutoverPreflight] = useState<any>(null);
 
   useEffect(() => {
     getDashboard()
@@ -92,6 +94,14 @@ export default function DashboardPage() {
         }
         setBookings(unique);
       })
+      .catch(() => {});
+
+    getAdminOperationsSummaryV2()
+      .then((res: any) => setOpsSummary(res?.data || res || null))
+      .catch(() => {});
+
+    getAdminCutoverPreflightV2()
+      .then((res: any) => setCutoverPreflight(res?.data || res || null))
       .catch(() => {});
   }, []);
 
@@ -324,6 +334,55 @@ export default function DashboardPage() {
             </div>
           </CardContent>
         </Card>
+      )}
+
+      {(opsSummary || cutoverPreflight) && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 sm:gap-4">
+          {opsSummary && (
+            <Card>
+              <CardHeader><CardTitle>Operations Summary</CardTitle></CardHeader>
+              <CardContent>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {Object.entries(opsSummary)
+                    .filter(([k, v]) => k !== 'phone' && k !== 'phoneNumber' && (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '')))
+                    .slice(0, 8)
+                    .map(([k, v]) => (
+                      <div key={k} className="p-2.5 bg-slate-50 rounded-xl border border-slate-200/80">
+                        <p className="text-[10px] uppercase tracking-wide text-slate-500 truncate">{k.replace(/([A-Z])/g, ' $1').trim()}</p>
+                        <p className="text-sm font-bold text-slate-900 mt-0.5">{String(v)}</p>
+                      </div>
+                    ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+          {cutoverPreflight && (
+            <Card>
+              <CardHeader>
+                <div className="flex items-center justify-between w-full">
+                  <CardTitle>Subscriptions Cutover Preflight</CardTitle>
+                  {cutoverPreflight.status && (
+                    <Badge className={String(cutoverPreflight.status).toUpperCase() === 'ENABLED' ? 'badge-green' : 'badge-gray'}>
+                      {String(cutoverPreflight.status)}
+                    </Badge>
+                  )}
+                </div>
+              </CardHeader>
+              <CardContent>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {Object.entries(cutoverPreflight)
+                    .filter(([k, v]) => k !== 'status' && k !== 'phone' && k !== 'phoneNumber' && v !== null && v !== undefined && (typeof v === 'number' || typeof v === 'boolean' || (typeof v === 'string' && v.trim() !== '')))
+                    .map(([k, v]) => (
+                      <div key={k} className="p-2.5 bg-slate-50 rounded-xl border border-slate-200/80">
+                        <p className="text-[10px] uppercase tracking-wide text-slate-500 truncate">{k.replace(/([A-Z])/g, ' $1').trim()}</p>
+                        <p className="text-sm font-bold text-slate-900 mt-0.5">{String(v)}</p>
+                      </div>
+                    ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+        </div>
       )}
     </div>
   );

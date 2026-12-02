@@ -1,7 +1,22 @@
 import { useState, useEffect, useCallback } from 'react';
 import { CalendarDays, CheckCircle, Clock, XCircle, AlertTriangle } from 'lucide-react';
-import { Card, CardHeader, CardTitle, CardContent, Badge, Button, SearchBar, FilterPill, StatCard, Table, Thead, Tbody, Th, Td, Tr, EmptyState, Pagination, usePagination, TableSkeleton } from '../../components/ui';
-import { getAdminBookings, updateBookingStatus, getAdminCoaches, getCustomers, extractDataList } from '../../api';
+import { Card, CardHeader, CardTitle, CardContent, Badge, Button, SearchBar, FilterPill, StatCard, Table, Thead, Tbody, Th, Td, Tr, EmptyState, Pagination, usePagination, TableSkeleton, Modal } from '../../components/ui';
+import {
+  getAdminBookings,
+  updateBookingStatus,
+  getAdminCoaches,
+  getCustomers,
+  extractDataList,
+  getAdminCoachingSessionsV2,
+  getAdminSessionParticipantsV2,
+  getAdminSessionReviewsV2,
+  getAdminSessionReviewDetailV2,
+  getAdminNoShowsV2,
+  getAdminNoShowEvidenceV2,
+  reviewAdminNoShowV2,
+  getAdminCompletionsV2,
+  cancelAdminSessionV2
+} from '../../api';
 import { useAuth } from '../../contexts/AuthContext';
 import type { Booking, BookingStatus } from '../../types';
 
@@ -91,6 +106,54 @@ export default function BookingsPage() {
   const [loading, setLoading]   = useState(true);
   const [search, setSearch]     = useState('');
   const [filter, setFilter]     = useState<BookingStatus | 'All'>('All');
+  const [viewTab, setViewTab]   = useState<'bookings' | 'calendar' | 'reviews' | 'noshows' | 'completions'>('bookings');
+  const [v2Sessions, setV2Sessions] = useState<any[]>([]);
+  const [v2Loading, setV2Loading]   = useState(false);
+  const [v2Reviews, setV2Reviews]   = useState<any[]>([]);
+  const [v2NoShows, setV2NoShows]   = useState<any[]>([]);
+  const [v2Completions, setV2Completions] = useState<any[]>([]);
+  const [v2TabLoading, setV2TabLoading] = useState(false);
+  const [detailModal, setDetailModal] = useState<{ open: boolean; title: string; data: any }>({ open: false, title: '', data: null });
+  const [actionModal, setActionModal] = useState<{ open: boolean; type: 'cancel' | 'noshow'; sessionId: string; claimId?: string; decision?: 'APPROVE' | 'REJECT'; revision?: number; reason: string; saving: boolean }>({ open: false, type: 'cancel', sessionId: '', reason: '', saving: false });
+
+  const loadV2Sessions = useCallback(async () => {
+    setV2Loading(true);
+    try {
+      const res = await getAdminCoachingSessionsV2();
+      setV2Sessions(extractDataList<any>(res));
+    } catch {
+      setV2Sessions([]);
+    } finally {
+      setV2Loading(false);
+    }
+  }, []);
+
+  const loadV2Tab = useCallback(async (tab: 'reviews' | 'noshows' | 'completions') => {
+    try {
+      setV2TabLoading(true);
+      if (tab === 'reviews') {
+        const res = await getAdminSessionReviewsV2({ limit: 100 });
+        setV2Reviews(extractDataList(res));
+      } else if (tab === 'noshows') {
+        const res = await getAdminNoShowsV2({ limit: 100 });
+        setV2NoShows(extractDataList(res));
+      } else {
+        const res = await getAdminCompletionsV2({ limit: 100 });
+        setV2Completions(extractDataList(res));
+      }
+    } catch {
+      if (tab === 'reviews') setV2Reviews([]);
+      else if (tab === 'noshows') setV2NoShows([]);
+      else setV2Completions([]);
+    } finally {
+      setV2TabLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (viewTab === 'calendar') loadV2Sessions();
+    else if (viewTab === 'reviews' || viewTab === 'noshows' || viewTab === 'completions') loadV2Tab(viewTab);
+  }, [viewTab, loadV2Sessions, loadV2Tab]);
 
   const load = useCallback(async () => {
     try {
@@ -173,6 +236,55 @@ export default function BookingsPage() {
     }
   };
 
+  const handleViewParticipants = async (sessionId: string) => {
+    try {
+      const res: any = await getAdminSessionParticipantsV2(sessionId);
+      setDetailModal({ open: true, title: `Session Participants (${sessionId})`, data: res?.data ?? res });
+    } catch (err: any) {
+      alert(err?.message || 'Failed to load participants');
+    }
+  };
+
+  const handleViewReviewDetail = async (sessionId: string) => {
+    try {
+      const res: any = await getAdminSessionReviewDetailV2(sessionId);
+      setDetailModal({ open: true, title: `Session Review (${sessionId})`, data: res?.data ?? res });
+    } catch (err: any) {
+      alert(err?.message || 'Failed to load review detail');
+    }
+  };
+
+  const handleViewNoShowEvidence = async (claimId: string) => {
+    try {
+      const res: any = await getAdminNoShowEvidenceV2(claimId);
+      setDetailModal({ open: true, title: `No-Show Evidence (${claimId})`, data: res?.data ?? res });
+    } catch (err: any) {
+      alert(err?.message || 'Failed to load evidence');
+    }
+  };
+
+  const handleActionSubmit = async () => {
+    if (!actionModal.reason.trim()) {
+      alert('Please enter a reason');
+      return;
+    }
+    try {
+      setActionModal(prev => ({ ...prev, saving: true }));
+      if (actionModal.type === 'cancel') {
+        const key = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `cancel-${Date.now()}`;
+        await cancelAdminSessionV2(actionModal.sessionId, actionModal.reason.trim(), key, actionModal.revision);
+        await loadV2Sessions();
+      } else if (actionModal.type === 'noshow' && actionModal.claimId && actionModal.decision) {
+        await reviewAdminNoShowV2(actionModal.sessionId, actionModal.claimId, actionModal.decision, actionModal.reason.trim());
+        await loadV2Tab('noshows');
+      }
+      setActionModal({ open: false, type: 'cancel', sessionId: '', reason: '', saving: false });
+    } catch (err: any) {
+      alert(err?.message || 'Action failed');
+      setActionModal(prev => ({ ...prev, saving: false }));
+    }
+  };
+
   const stats = {
     total:     bookings.length,
     pending:   bookings.filter(b => b.status === 'requested' || b.status === 'accepted').length,
@@ -182,9 +294,223 @@ export default function BookingsPage() {
   };
 
   const { page, setPage, pageSize, setPageSize, totalItems, totalPages, paginatedItems, startIdx, endIdx } = usePagination(filtered, 10);
+  const v2Pager = usePagination(v2Sessions, 10);
 
   return (
     <div className="flex flex-col gap-4 sm:gap-5 p-3 sm:p-5 min-w-0 max-w-full">
+
+      <div className="flex gap-2 flex-wrap">
+        <FilterPill label="Bookings" active={viewTab === 'bookings'} onClick={() => setViewTab('bookings')} />
+        <FilterPill label="Master Coaching Calendar" active={viewTab === 'calendar'} onClick={() => setViewTab('calendar')} />
+        <FilterPill label="Session Reviews" active={viewTab === 'reviews'} onClick={() => setViewTab('reviews')} />
+        <FilterPill label="No-Show Claims" active={viewTab === 'noshows'} onClick={() => setViewTab('noshows')} />
+        <FilterPill label="Completions" active={viewTab === 'completions'} onClick={() => setViewTab('completions')} />
+      </div>
+
+      {viewTab === 'calendar' ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Master Coaching Calendar ({v2Sessions.length})</CardTitle>
+            <Button variant="outline" className="h-8 text-xs" onClick={loadV2Sessions}>Refresh</Button>
+          </CardHeader>
+          <CardContent className="px-0 pb-0">
+            {v2Loading ? (
+              <TableSkeleton rows={6} cols={7} />
+            ) : v2Sessions.length === 0 ? (
+              <EmptyState icon={<CalendarDays className="h-8 w-8 text-slate-300" />} title="No coaching sessions found" />
+            ) : (
+              <>
+              <Table>
+                <Thead>
+                  <Tr>
+                    <Th>Date & Time</Th>
+                    <Th>Sport</Th>
+                    <Th>Venue</Th>
+                    <Th>Coach</Th>
+                    <Th>Attendance</Th>
+                    <Th>Status</Th>
+                    <Th>Actions</Th>
+                  </Tr>
+                </Thead>
+                <Tbody>
+                  {v2Pager.paginatedItems.map((s: any) => {
+                    const sid = String(s._id || s.id || Math.random());
+                    const st = String(s.status || 'scheduled').toLowerCase();
+                    return (
+                      <Tr key={sid}>
+                        <Td className="text-xs text-slate-700 whitespace-nowrap">
+                          {s.date || (s.startAt ? new Date(s.startAt).toLocaleDateString('en-IN') : '—')} {s.startTime || ''}
+                        </Td>
+                        <Td><Badge className="badge-blue">{s.sport || '—'}</Badge></Td>
+                        <Td className="text-xs font-medium text-slate-900">{s.venue?.name || s.venueName || '—'}</Td>
+                        <Td className="text-xs text-slate-700">{s.coach?.name || s.coachName || 'Unassigned'}</Td>
+                        <Td className="text-xs text-slate-600">{s.attendanceStatus ?? s.attendanceCount ?? '—'}</Td>
+                        <Td><Badge className={STATUS_MAP[st] || 'badge-gray'}>{st}</Badge></Td>
+                        <Td>
+                          <div className="flex gap-1.5">
+                            <Button variant="outline" className="h-7 text-[10px] px-2" onClick={() => handleViewParticipants(sid)}>Participants</Button>
+                            {st !== 'cancelled' && st !== 'completed' && (
+                              <Button variant="danger" className="h-7 text-[10px] px-2" onClick={() => setActionModal({ open: true, type: 'cancel', sessionId: sid, revision: typeof s.revision === 'number' ? s.revision : undefined, reason: '', saving: false })}>Cancel</Button>
+                            )}
+                          </div>
+                        </Td>
+                      </Tr>
+                    );
+                  })}
+                </Tbody>
+              </Table>
+              <Pagination
+                page={v2Pager.page}
+                totalPages={v2Pager.totalPages}
+                totalItems={v2Pager.totalItems}
+                pageSize={v2Pager.pageSize}
+                startIdx={v2Pager.startIdx}
+                endIdx={v2Pager.endIdx}
+                onPageChange={v2Pager.setPage}
+                onPageSizeChange={v2Pager.setPageSize}
+                noun="sessions"
+              />
+              </>
+            )}
+          </CardContent>
+        </Card>
+      ) : viewTab === 'reviews' ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Session Reviews ({v2Reviews.length})</CardTitle>
+            <Button variant="outline" className="h-8 text-xs" onClick={() => loadV2Tab('reviews')}>Refresh</Button>
+          </CardHeader>
+          <CardContent className="px-0 pb-0">
+            {v2TabLoading ? (
+              <TableSkeleton rows={5} cols={6} />
+            ) : v2Reviews.length === 0 ? (
+              <EmptyState icon={<CalendarDays className="h-8 w-8 text-slate-300" />} title="No session reviews found" />
+            ) : (
+              <Table>
+                <Thead>
+                  <Tr>
+                    <Th>Session ID</Th>
+                    <Th>Coach</Th>
+                    <Th>Sport</Th>
+                    <Th>Status</Th>
+                    <Th>Summary</Th>
+                    <Th>Actions</Th>
+                  </Tr>
+                </Thead>
+                <Tbody>
+                  {v2Reviews.map((r: any, idx: number) => {
+                    const sid = String(r.sessionId || r._id || r.id || idx);
+                    return (
+                      <Tr key={sid}>
+                        <Td className="font-mono text-xs text-slate-700">{sid}</Td>
+                        <Td className="text-xs text-slate-700">{r.coach?.name || r.coachName || '—'}</Td>
+                        <Td><Badge className="badge-blue">{r.sport || '—'}</Badge></Td>
+                        <Td><Badge className="badge-amber">{r.status || 'PENDING'}</Badge></Td>
+                        <Td className="text-xs text-slate-600 max-w-[220px] truncate">{r.reason || r.notes || '—'}</Td>
+                        <Td>
+                          <Button variant="outline" className="h-7 text-[10px] px-2" onClick={() => handleViewReviewDetail(sid)}>View Detail</Button>
+                        </Td>
+                      </Tr>
+                    );
+                  })}
+                </Tbody>
+              </Table>
+            )}
+          </CardContent>
+        </Card>
+      ) : viewTab === 'noshows' ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>No-Show Claims ({v2NoShows.length})</CardTitle>
+            <Button variant="outline" className="h-8 text-xs" onClick={() => loadV2Tab('noshows')}>Refresh</Button>
+          </CardHeader>
+          <CardContent className="px-0 pb-0">
+            {v2TabLoading ? (
+              <TableSkeleton rows={5} cols={6} />
+            ) : v2NoShows.length === 0 ? (
+              <EmptyState icon={<AlertTriangle className="h-8 w-8 text-slate-300" />} title="No no-show claims found" />
+            ) : (
+              <Table>
+                <Thead>
+                  <Tr>
+                    <Th>Claim ID</Th>
+                    <Th>Session ID</Th>
+                    <Th>Reported By</Th>
+                    <Th>Status</Th>
+                    <Th>Reason</Th>
+                    <Th>Actions</Th>
+                  </Tr>
+                </Thead>
+                <Tbody>
+                  {v2NoShows.map((n: any, idx: number) => {
+                    const cid = String(n._id || n.id || n.claimId || idx);
+                    const sid = String(n.sessionId || n.session?._id || '');
+                    const st = String(n.status || 'PENDING').toUpperCase();
+                    return (
+                      <Tr key={cid}>
+                        <Td className="font-mono text-xs text-slate-700">{cid}</Td>
+                        <Td className="font-mono text-xs text-slate-600">{sid || '—'}</Td>
+                        <Td className="text-xs text-slate-700">{n.reportedBy || n.reporterRole || '—'}</Td>
+                        <Td><Badge className={st === 'APPROVED' ? 'badge-green' : st === 'REJECTED' ? 'badge-red' : 'badge-amber'}>{st}</Badge></Td>
+                        <Td className="text-xs text-slate-600 max-w-[200px] truncate">{n.reason || '—'}</Td>
+                        <Td>
+                          <div className="flex gap-1.5">
+                            <Button variant="outline" className="h-7 text-[10px] px-2" onClick={() => handleViewNoShowEvidence(cid)}>Evidence</Button>
+                            {sid && st === 'PENDING' && (
+                              <>
+                                <Button variant="primary" className="h-7 text-[10px] px-2" onClick={() => setActionModal({ open: true, type: 'noshow', sessionId: sid, claimId: cid, decision: 'APPROVE', reason: '', saving: false })}>Approve</Button>
+                                <Button variant="danger" className="h-7 text-[10px] px-2" onClick={() => setActionModal({ open: true, type: 'noshow', sessionId: sid, claimId: cid, decision: 'REJECT', reason: '', saving: false })}>Reject</Button>
+                              </>
+                            )}
+                          </div>
+                        </Td>
+                      </Tr>
+                    );
+                  })}
+                </Tbody>
+              </Table>
+            )}
+          </CardContent>
+        </Card>
+      ) : viewTab === 'completions' ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Session Completions ({v2Completions.length})</CardTitle>
+            <Button variant="outline" className="h-8 text-xs" onClick={() => loadV2Tab('completions')}>Refresh</Button>
+          </CardHeader>
+          <CardContent className="px-0 pb-0">
+            {v2TabLoading ? (
+              <TableSkeleton rows={5} cols={5} />
+            ) : v2Completions.length === 0 ? (
+              <EmptyState icon={<CheckCircle className="h-8 w-8 text-slate-300" />} title="No completions found" />
+            ) : (
+              <Table>
+                <Thead>
+                  <Tr>
+                    <Th>Session ID</Th>
+                    <Th>Coach</Th>
+                    <Th>Sport</Th>
+                    <Th>Completed At</Th>
+                    <Th>Status</Th>
+                  </Tr>
+                </Thead>
+                <Tbody>
+                  {v2Completions.map((c: any, idx: number) => (
+                    <Tr key={String(c._id || c.id || idx)}>
+                      <Td className="font-mono text-xs text-slate-700">{c.sessionId || c._id || c.id || '—'}</Td>
+                      <Td className="text-xs text-slate-700">{c.coach?.name || c.coachName || '—'}</Td>
+                      <Td><Badge className="badge-blue">{c.sport || '—'}</Badge></Td>
+                      <Td className="text-xs text-slate-600">{c.completedAt ? new Date(c.completedAt).toLocaleString('en-IN') : '—'}</Td>
+                      <Td><Badge className="badge-green">{c.status || 'COMPLETED'}</Badge></Td>
+                    </Tr>
+                  ))}
+                </Tbody>
+              </Table>
+            )}
+          </CardContent>
+        </Card>
+      ) : (
+      <>
 
       <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <StatCard label="Total Bookings"  value={String(stats.total)}     sub="All recorded sessions"  icon={<CalendarDays className="h-4 w-4 text-blue-600" />}    iconBg="bg-blue-100/80"    tone="blue"    subColor="text-slate-600" onClick={() => setFilter('All')} active={filter === 'All'} />
@@ -297,6 +623,43 @@ export default function BookingsPage() {
           )}
         </CardContent>
       </Card>
+      </>
+      )}
+
+      <Modal open={detailModal.open} onClose={() => setDetailModal({ open: false, title: '', data: null })} title={detailModal.title}>
+        <pre className="text-xs bg-slate-50 border border-slate-200 rounded-lg p-3 overflow-auto max-h-80 text-slate-700">
+          {JSON.stringify(detailModal.data, null, 2)}
+        </pre>
+      </Modal>
+
+      <Modal
+        open={actionModal.open}
+        onClose={() => setActionModal(prev => ({ ...prev, open: false }))}
+        title={actionModal.type === 'cancel' ? 'Cancel Coaching Session' : `${actionModal.decision === 'APPROVE' ? 'Approve' : 'Reject'} No-Show Claim`}
+      >
+        <div className="flex flex-col gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Reason *</label>
+            <textarea
+              className="w-full rounded-lg border border-slate-200 p-2.5 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              rows={3}
+              value={actionModal.reason}
+              onChange={e => setActionModal(prev => ({ ...prev, reason: e.target.value }))}
+              placeholder="Enter reason..."
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setActionModal(prev => ({ ...prev, open: false }))} disabled={actionModal.saving}>Cancel</Button>
+            <Button
+              variant={actionModal.type === 'cancel' || actionModal.decision === 'REJECT' ? 'danger' : 'primary'}
+              onClick={handleActionSubmit}
+              disabled={actionModal.saving}
+            >
+              {actionModal.saving ? 'Submitting...' : 'Confirm'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

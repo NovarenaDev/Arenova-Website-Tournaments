@@ -9,8 +9,12 @@ import {
   getAdminDisputes, getSettlementDetail, resolveDispute,
   getAdminWithdrawals, approveWithdrawal, rejectWithdrawal,
   getAdminRefunds, approveRefund, rejectRefund, reconcileRefund,
-  getAdminCoaches, getCustomers,
-  extractDataList
+  getAdminCoaches, getCustomers, getAdminBookings,
+  extractDataList,
+  getAdminSwapsV2, getAdminSwapCandidatesV2, assignSwapReplacementV2, getAdminSwapDecisionsV2,
+  getAdminRefundsV2, getAdminRefundDetailV2, reconcileAdminRefundV2,
+  getAdminDisputesV2, resolveAdminDisputeV2,
+  getCheckoutReconciliationV2, refundCheckoutReconciliationV2
 } from '../../api';
 import { DisputeItem, SettlementDetail, RefundItem } from '../../types';
 import {
@@ -21,7 +25,7 @@ import {
 import { useAuth } from '../../contexts/AuthContext';
 import { clsx } from 'clsx';
 
-type ActiveTab = 'disputes' | 'withdrawals' | 'refunds';
+type ActiveTab = 'disputes' | 'withdrawals' | 'refunds' | 'swaps_v4' | 'disputes_v4' | 'refunds_v4';
 
 export default function SettlementsPage() {
   const { admin, hasPermission } = useAuth();
@@ -29,6 +33,14 @@ export default function SettlementsPage() {
   const isAdminOrSuper = admin?.role === 'super_admin' || (admin?.role as any) === 'admin' || hasPermission('payments');
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('disputes');
+  const [v4Swaps, setV4Swaps] = useState<any[]>([]);
+  const [v4Disputes, setV4Disputes] = useState<any[]>([]);
+  const [v4Recon, setV4Recon] = useState<any[]>([]);
+  const [v4Refunds, setV4Refunds] = useState<any[]>([]);
+  const [v4Loading, setV4Loading] = useState(false);
+  const [v4DetailModal, setV4DetailModal] = useState<{ open: boolean; title: string; data: any }>({ open: false, title: '', data: null });
+  const [v4SwapModal, setV4SwapModal] = useState<{ open: boolean; swapId: string; candidates: any[]; coachId: string; saving: boolean }>({ open: false, swapId: '', candidates: [], coachId: '', saving: false });
+  const [v4ActionModal, setV4ActionModal] = useState<{ open: boolean; type: 'dispute' | 'refund_v4' | 'recon_refund'; id: string; decision: string; reason: string; saving: boolean }>({ open: false, type: 'dispute', id: '', decision: 'RELEASE_TO_COACH', reason: '', saving: false });
 
   const [disputes, setDisputes] = useState<DisputeItem[]>([]);
   const [loadingDisputes, setLoadingDisputes] = useState(false);
@@ -74,31 +86,52 @@ export default function SettlementsPage() {
 
   const [coachMap, setCoachMap] = useState<Record<string, string>>({});
   const [userMap, setUserMap]   = useState<Record<string, string>>({});
+  const [coachInfoMap, setCoachInfoMap] = useState<Record<string, { name: string; email?: string }>>({});
+  const [userInfoMap, setUserInfoMap]   = useState<Record<string, { name: string; email?: string }>>({});
+  const [bookingInfoMap, setBookingInfoMap] = useState<Record<string, any>>({});
 
   useEffect(() => {
     Promise.allSettled([
       getAdminCoaches({ limit: 300 }),
-      getCustomers({ limit: 300 })
-    ]).then(([cRes, uRes]) => {
+      getCustomers({ limit: 300 }),
+      getAdminBookings({ limit: 300 })
+    ]).then(([cRes, uRes, bRes]) => {
       if (cRes.status === 'fulfilled') {
         const rawC = extractDataList(cRes.value);
         const cm: Record<string, string> = {};
+        const cim: Record<string, { name: string; email?: string }> = {};
         for (const c of rawC) {
           const id = String(c.id || c._id || '');
+          const uid = typeof c.userId === 'object' ? String(c.userId?._id || c.userId?.id || '') : String(c.userId || '');
           const n = c.name || `${c.firstName || ''} ${c.lastName || ''}`.trim();
-          if (id && n) cm[id] = n;
+          const email = c.email || c.user?.email || c.userId?.email || '';
+          if (id && n) { cm[id] = n; cim[id] = { name: n, email }; }
+          if (uid && n) { cm[uid] = n; cim[uid] = { name: n, email }; }
         }
         setCoachMap(cm);
+        setCoachInfoMap(cim);
       }
       if (uRes.status === 'fulfilled') {
         const rawU = extractDataList(uRes.value);
         const um: Record<string, string> = {};
+        const uim: Record<string, { name: string; email?: string }> = {};
         for (const u of rawU) {
           const id = String(u.id || u._id || '');
           const n = u.name || `${u.firstName || ''} ${u.lastName || ''}`.trim();
-          if (id && n) um[id] = n;
+          const email = u.email || '';
+          if (id && n) { um[id] = n; uim[id] = { name: n, email }; }
         }
         setUserMap(um);
+        setUserInfoMap(uim);
+      }
+      if (bRes.status === 'fulfilled') {
+        const rawB = extractDataList(bRes.value);
+        const bm: Record<string, any> = {};
+        for (const b of rawB) {
+          const id = String(b.id || b._id || '');
+          if (id) bm[id] = b;
+        }
+        setBookingInfoMap(bm);
       }
     });
   }, []);
@@ -157,11 +190,106 @@ export default function SettlementsPage() {
     }
   }, [refundStatusFilter]);
 
+  const loadV4Tab = useCallback(async (tab: 'swaps_v4' | 'disputes_v4' | 'refunds_v4') => {
+    try {
+      setV4Loading(true);
+      if (tab === 'swaps_v4') {
+        const res = await getAdminSwapsV2({ limit: 100 });
+        setV4Swaps(extractDataList(res));
+      } else if (tab === 'disputes_v4') {
+        const [dRes, rRes] = await Promise.allSettled([
+          getAdminDisputesV2({ limit: 100 }),
+          getCheckoutReconciliationV2({ limit: 100 })
+        ]);
+        setV4Disputes(dRes.status === 'fulfilled' ? extractDataList(dRes.value) : []);
+        setV4Recon(rRes.status === 'fulfilled' ? extractDataList(rRes.value) : []);
+      } else {
+        const res = await getAdminRefundsV2({ limit: 100 });
+        setV4Refunds(extractDataList(res));
+      }
+    } catch {
+      if (tab === 'swaps_v4') setV4Swaps([]);
+      else if (tab === 'disputes_v4') { setV4Disputes([]); setV4Recon([]); }
+      else setV4Refunds([]);
+    } finally {
+      setV4Loading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (activeTab === 'disputes') loadDisputes();
     else if (activeTab === 'withdrawals') loadWithdrawals();
     else if (activeTab === 'refunds') loadRefunds();
-  }, [activeTab, loadDisputes, loadWithdrawals, loadRefunds]);
+    else loadV4Tab(activeTab);
+  }, [activeTab, loadDisputes, loadWithdrawals, loadRefunds, loadV4Tab]);
+
+  const handleOpenSwapCandidates = async (swapId: string) => {
+    try {
+      const res: any = await getAdminSwapCandidatesV2(swapId);
+      const list = extractDataList(res);
+      setV4SwapModal({ open: true, swapId, candidates: list, coachId: list[0]?._id || list[0]?.id || list[0]?.coachId || '', saving: false });
+    } catch (err: any) {
+      alert(err?.message || 'Failed to load swap candidates');
+    }
+  };
+
+  const handleAssignReplacement = async () => {
+    if (!v4SwapModal.coachId) {
+      alert('Please select or enter a coach ID');
+      return;
+    }
+    try {
+      setV4SwapModal(prev => ({ ...prev, saving: true }));
+      await assignSwapReplacementV2(v4SwapModal.swapId, v4SwapModal.coachId);
+      setV4SwapModal({ open: false, swapId: '', candidates: [], coachId: '', saving: false });
+      await loadV4Tab('swaps_v4');
+    } catch (err: any) {
+      alert(err?.message || 'Failed to assign replacement coach');
+      setV4SwapModal(prev => ({ ...prev, saving: false }));
+    }
+  };
+
+  const handleViewSwapDecisions = async (swapId: string) => {
+    try {
+      const res: any = await getAdminSwapDecisionsV2(swapId);
+      setV4DetailModal({ open: true, title: `Swap Decisions (${swapId})`, data: res?.data ?? res });
+    } catch (err: any) {
+      alert(err?.message || 'Failed to load swap decisions');
+    }
+  };
+
+  const handleViewV4RefundDetail = async (refundId: string) => {
+    try {
+      const res: any = await getAdminRefundDetailV2(refundId);
+      setV4DetailModal({ open: true, title: `Refund Detail (${refundId})`, data: res?.data ?? res });
+    } catch (err: any) {
+      alert(err?.message || 'Failed to load refund detail');
+    }
+  };
+
+  const handleV4ActionSubmit = async () => {
+    if (!v4ActionModal.reason.trim()) {
+      alert('Please enter a reason');
+      return;
+    }
+    try {
+      setV4ActionModal(prev => ({ ...prev, saving: true }));
+      if (v4ActionModal.type === 'dispute') {
+        await resolveAdminDisputeV2(v4ActionModal.id, v4ActionModal.decision, v4ActionModal.reason.trim());
+        await loadV4Tab('disputes_v4');
+      } else if (v4ActionModal.type === 'recon_refund') {
+        await refundCheckoutReconciliationV2(v4ActionModal.id, v4ActionModal.reason.trim());
+        await loadV4Tab('disputes_v4');
+      } else {
+        await reconcileAdminRefundV2(v4ActionModal.id, v4ActionModal.reason.trim());
+        await loadV4Tab('refunds_v4');
+      }
+      setV4ActionModal({ open: false, type: 'dispute', id: '', decision: 'RELEASE_TO_COACH', reason: '', saving: false });
+    } catch (err: any) {
+      alert(err?.message || 'Action failed');
+      setV4ActionModal(prev => ({ ...prev, saving: false }));
+    }
+  };
 
   const openSettlementDetail = async (dispute: DisputeItem) => {
     setSelectedDispute(dispute);
@@ -354,6 +482,45 @@ export default function SettlementsPage() {
             </span>
           )}
         </button>
+
+        <button
+          onClick={() => setActiveTab('swaps_v4')}
+          className={clsx(
+            "flex items-center gap-2 pb-3 pt-1 px-3 sm:px-4 text-xs sm:text-sm font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap flex-shrink-0",
+            activeTab === 'swaps_v4'
+              ? "border-[#F05A22] text-[#F05A22]"
+              : "border-transparent text-slate-500 hover:text-slate-800"
+          )}
+        >
+          <UserCheck className="h-4 w-4" />
+          Coach Swaps
+        </button>
+
+        <button
+          onClick={() => setActiveTab('disputes_v4')}
+          className={clsx(
+            "flex items-center gap-2 pb-3 pt-1 px-3 sm:px-4 text-xs sm:text-sm font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap flex-shrink-0",
+            activeTab === 'disputes_v4'
+              ? "border-[#F05A22] text-[#F05A22]"
+              : "border-transparent text-slate-500 hover:text-slate-800"
+          )}
+        >
+          <ShieldAlert className="h-4 w-4" />
+          Disputes & Recon
+        </button>
+
+        <button
+          onClick={() => setActiveTab('refunds_v4')}
+          className={clsx(
+            "flex items-center gap-2 pb-3 pt-1 px-3 sm:px-4 text-xs sm:text-sm font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap flex-shrink-0",
+            activeTab === 'refunds_v4'
+              ? "border-[#F05A22] text-[#F05A22]"
+              : "border-transparent text-slate-500 hover:text-slate-800"
+          )}
+        >
+          <RotateCcw className="h-4 w-4" />
+          Session Refunds
+        </button>
       </div>
 
       {activeTab === 'disputes' && (
@@ -455,8 +622,29 @@ export default function SettlementsPage() {
                 ) : (
                   disputePager.paginatedItems.map(d => {
                     const bId = d.bookingId || d.id || d._id;
-                    const custName = d.customer?.name || (d.customer && typeof d.customer === 'string' && userMap[d.customer]) || (d.customer?.firstName ? `${d.customer.firstName} ${d.customer.lastName || ''}`.trim() : '') || (userMap[String(d.booking?.userId || '')]) || 'Customer';
-                    const coachName = d.coach?.name || (d.coach && typeof d.coach === 'string' && coachMap[d.coach]) || (d as any).coachName || (coachMap[String(d.booking?.coachId || '')]) || 'Coach';
+                    const linkedB = bookingInfoMap[String(bId || '')] || d.booking || {};
+                    const rawCustId = typeof d.customer === 'string' ? d.customer : ((d.customer as any)?._id || d.customer?.id || (d as any).userId?._id || (d as any).userId || linkedB.userId?._id || linkedB.userId || linkedB.user?._id || '');
+                    const rawCoachId = typeof d.coach === 'string' ? d.coach : ((d.coach as any)?._id || d.coach?.id || (d as any).coachId?._id || (d as any).coachId || linkedB.coachId?._id || linkedB.coachId || linkedB.coach?._id || '');
+                    const custObj = (typeof d.customer === 'object' && d.customer) ? d.customer : ((typeof (d as any).user === 'object' && (d as any).user) ? (d as any).user : (typeof linkedB.user === 'object' ? linkedB.user : null));
+                    const coachObj = (typeof d.coach === 'object' && d.coach) ? d.coach : (typeof linkedB.coach === 'object' ? linkedB.coach : null);
+                    const custName =
+                      custObj?.name ||
+                      (custObj?.firstName ? `${custObj.firstName} ${custObj.lastName || ''}`.trim() : '') ||
+                      (d as any).customerName ||
+                      userInfoMap[String(rawCustId)]?.name ||
+                      userMap[String(rawCustId)] ||
+                      'Customer';
+                    const custEmail = custObj?.email || userInfoMap[String(rawCustId)]?.email || '—';
+                    const coachName =
+                      coachObj?.name ||
+                      (coachObj?.firstName ? `${coachObj.firstName} ${coachObj.lastName || ''}`.trim() : '') ||
+                      (d as any).coachName ||
+                      coachInfoMap[String(rawCoachId)]?.name ||
+                      coachMap[String(rawCoachId)] ||
+                      'Coach';
+                    const coachEmail = coachObj?.email || coachInfoMap[String(rawCoachId)]?.email || '—';
+                    const sportLabel = (typeof d.sport === 'object' ? (d.sport as any)?.name : d.sport) || (typeof linkedB.sport === 'object' ? linkedB.sport?.name : linkedB.sport) || 'Session';
+                    const grossAmount = d.grossPaid ?? d.amount ?? linkedB.totalAmount ?? linkedB.amount ?? (linkedB.pricePaise ? Math.round(linkedB.pricePaise / 100) : 0);
                     const isHold = d.financialHold;
 
                     return (
@@ -468,18 +656,18 @@ export default function SettlementsPage() {
                         </Td>
                         <Td>
                           <p className="font-medium text-slate-900 text-xs">{custName}</p>
-                          <p className="text-[10px] text-slate-400">{d.customer?.email || '—'}</p>
+                          <p className="text-[10px] text-slate-400">{custEmail}</p>
                         </Td>
                         <Td>
                           <p className="font-medium text-slate-900 text-xs">{coachName}</p>
-                          <p className="text-[10px] text-slate-400">{d.coach?.email || '—'}</p>
+                          <p className="text-[10px] text-slate-400">{coachEmail}</p>
                         </Td>
                         <Td>
-                          <span className="text-xs text-slate-700">{d.sport || 'Session'}</span>
+                          <span className="text-xs text-slate-700">{sportLabel}</span>
                         </Td>
                         <Td>
                           <span className="font-semibold text-slate-900 text-xs">
-                            ₹{(d.grossPaid ?? d.amount ?? 0).toLocaleString()}
+                            ₹{Number(grossAmount || 0).toLocaleString()}
                           </span>
                         </Td>
                         <Td>
@@ -877,6 +1065,264 @@ export default function SettlementsPage() {
           </Card>
         </div>
       )}
+
+      {activeTab === 'swaps_v4' && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Coach Swaps & Replacements ({v4Swaps.length})</CardTitle>
+            <Button variant="outline" className="h-8 text-xs" onClick={() => loadV4Tab('swaps_v4')}>Refresh</Button>
+          </CardHeader>
+          <CardContent className="px-0 pb-0">
+            {v4Loading ? (
+              <TableSkeleton rows={5} cols={6} />
+            ) : v4Swaps.length === 0 ? (
+              <EmptyState icon={<UserCheck className="h-8 w-8 text-slate-300" />} title="No swap requests found" />
+            ) : (
+              <Table>
+                <Thead>
+                  <Tr>
+                    <Th>Swap ID</Th>
+                    <Th>Session ID</Th>
+                    <Th>Original Coach</Th>
+                    <Th>Replacement</Th>
+                    <Th>Status</Th>
+                    <Th>Actions</Th>
+                  </Tr>
+                </Thead>
+                <Tbody>
+                  {v4Swaps.map((s: any, idx: number) => {
+                    const id = String(s._id || s.id || idx);
+                    return (
+                      <Tr key={id}>
+                        <Td className="font-mono text-xs text-slate-700">{id}</Td>
+                        <Td className="font-mono text-xs text-slate-600">{s.sessionId || s.occurrenceId || '—'}</Td>
+                        <Td className="text-xs text-slate-700">{s.originalCoach?.name || s.coachName || '—'}</Td>
+                        <Td className="text-xs text-slate-700">{s.replacementCoach?.name || s.replacementCoachId || 'Unassigned'}</Td>
+                        <Td><Badge className="badge-amber">{s.status || 'PENDING'}</Badge></Td>
+                        <Td>
+                          <div className="flex gap-1.5">
+                            <Button variant="primary" className="h-7 text-[10px] px-2" onClick={() => handleOpenSwapCandidates(id)}>Assign</Button>
+                            <Button variant="outline" className="h-7 text-[10px] px-2" onClick={() => handleViewSwapDecisions(id)}>Decisions</Button>
+                          </div>
+                        </Td>
+                      </Tr>
+                    );
+                  })}
+                </Tbody>
+              </Table>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {activeTab === 'disputes_v4' && (
+        <div className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle>Session Disputes ({v4Disputes.length})</CardTitle>
+              <Button variant="outline" className="h-8 text-xs" onClick={() => loadV4Tab('disputes_v4')}>Refresh</Button>
+            </CardHeader>
+            <CardContent className="px-0 pb-0">
+              {v4Loading ? (
+                <TableSkeleton rows={4} cols={5} />
+              ) : v4Disputes.length === 0 ? (
+                <EmptyState icon={<ShieldAlert className="h-8 w-8 text-slate-300" />} title="No disputes found" />
+              ) : (
+                <Table>
+                  <Thead>
+                    <Tr>
+                      <Th>Dispute ID</Th>
+                      <Th>Session ID</Th>
+                      <Th>Reason</Th>
+                      <Th>Status</Th>
+                      <Th>Actions</Th>
+                    </Tr>
+                  </Thead>
+                  <Tbody>
+                    {v4Disputes.map((d: any, idx: number) => {
+                      const id = String(d._id || d.id || idx);
+                      const st = String(d.status || 'OPEN').toUpperCase();
+                      return (
+                        <Tr key={id}>
+                          <Td className="font-mono text-xs text-slate-700">{id}</Td>
+                          <Td className="font-mono text-xs text-slate-600">{d.sessionId || '—'}</Td>
+                          <Td className="text-xs text-slate-600 max-w-[240px] truncate">{d.reason || '—'}</Td>
+                          <Td><Badge className={st === 'RESOLVED' ? 'badge-green' : 'badge-amber'}>{st}</Badge></Td>
+                          <Td>
+                            {st !== 'RESOLVED' && (
+                              <div className="flex gap-1.5">
+                                <Button variant="primary" className="h-7 text-[10px] px-2" onClick={() => setV4ActionModal({ open: true, type: 'dispute', id, decision: 'RELEASE_TO_COACH', reason: '', saving: false })}>Release</Button>
+                                <Button variant="danger" className="h-7 text-[10px] px-2" onClick={() => setV4ActionModal({ open: true, type: 'dispute', id, decision: 'REFUND_TO_CUSTOMER', reason: '', saving: false })}>Refund</Button>
+                              </div>
+                            )}
+                          </Td>
+                        </Tr>
+                      );
+                    })}
+                  </Tbody>
+                </Table>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Checkout Reconciliation ({v4Recon.length})</CardTitle>
+            </CardHeader>
+            <CardContent className="px-0 pb-0">
+              {v4Loading ? (
+                <TableSkeleton rows={4} cols={5} />
+              ) : v4Recon.length === 0 ? (
+                <EmptyState icon={<CreditCard className="h-8 w-8 text-slate-300" />} title="No reconciliation mismatches found" />
+              ) : (
+                <Table>
+                  <Thead>
+                    <Tr>
+                      <Th>Record ID</Th>
+                      <Th>Order / Payment ID</Th>
+                      <Th>Amount</Th>
+                      <Th>Status</Th>
+                      <Th>Actions</Th>
+                    </Tr>
+                  </Thead>
+                  <Tbody>
+                    {v4Recon.map((r: any, idx: number) => {
+                      const id = String(r._id || r.id || idx);
+                      const amt = r.amountPaise ? `₹${(r.amountPaise / 100).toFixed(2)}` : r.amount ? `₹${r.amount}` : '—';
+                      return (
+                        <Tr key={id}>
+                          <Td className="font-mono text-xs text-slate-700">{id}</Td>
+                          <Td className="font-mono text-xs text-slate-600">{r.orderId || r.paymentId || '—'}</Td>
+                          <Td className="text-xs font-semibold text-slate-900">{amt}</Td>
+                          <Td><Badge className="badge-amber">{r.status || 'PENDING'}</Badge></Td>
+                          <Td>
+                            <Button variant="danger" className="h-7 text-[10px] px-2" onClick={() => setV4ActionModal({ open: true, type: 'recon_refund', id, decision: 'REFUND', reason: '', saving: false })}>Refund</Button>
+                          </Td>
+                        </Tr>
+                      );
+                    })}
+                  </Tbody>
+                </Table>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {activeTab === 'refunds_v4' && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Session Refunds ({v4Refunds.length})</CardTitle>
+            <Button variant="outline" className="h-8 text-xs" onClick={() => loadV4Tab('refunds_v4')}>Refresh</Button>
+          </CardHeader>
+          <CardContent className="px-0 pb-0">
+            {v4Loading ? (
+              <TableSkeleton rows={5} cols={5} />
+            ) : v4Refunds.length === 0 ? (
+              <EmptyState icon={<RotateCcw className="h-8 w-8 text-slate-300" />} title="No refunds found" />
+            ) : (
+              <Table>
+                <Thead>
+                  <Tr>
+                    <Th>Refund ID</Th>
+                    <Th>Amount</Th>
+                    <Th>Status</Th>
+                    <Th>Created</Th>
+                    <Th>Actions</Th>
+                  </Tr>
+                </Thead>
+                <Tbody>
+                  {v4Refunds.map((r: any, idx: number) => {
+                    const id = String(r._id || r.id || idx);
+                    const amt = r.amountPaise ? `₹${(r.amountPaise / 100).toFixed(2)}` : r.amount ? `₹${r.amount}` : '—';
+                    return (
+                      <Tr key={id}>
+                        <Td className="font-mono text-xs text-slate-700">{id}</Td>
+                        <Td className="text-xs font-semibold text-slate-900">{amt}</Td>
+                        <Td><Badge className="badge-blue">{r.status || 'PENDING'}</Badge></Td>
+                        <Td className="text-xs text-slate-500">{r.createdAt ? new Date(r.createdAt).toLocaleDateString('en-IN') : '—'}</Td>
+                        <Td>
+                          <div className="flex gap-1.5">
+                            <Button variant="outline" className="h-7 text-[10px] px-2" onClick={() => handleViewV4RefundDetail(id)}>Detail</Button>
+                            <Button variant="primary" className="h-7 text-[10px] px-2" onClick={() => setV4ActionModal({ open: true, type: 'refund_v4', id, decision: 'RECONCILE', reason: '', saving: false })}>Reconcile</Button>
+                          </div>
+                        </Td>
+                      </Tr>
+                    );
+                  })}
+                </Tbody>
+              </Table>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      <Modal open={v4DetailModal.open} onClose={() => setV4DetailModal({ open: false, title: '', data: null })} title={v4DetailModal.title}>
+        <pre className="text-xs bg-slate-50 border border-slate-200 rounded-lg p-3 overflow-auto max-h-80 text-slate-700">
+          {JSON.stringify(v4DetailModal.data, null, 2)}
+        </pre>
+      </Modal>
+
+      <Modal open={v4SwapModal.open} onClose={() => setV4SwapModal(prev => ({ ...prev, open: false }))} title="Assign Replacement Coach">
+        <div className="flex flex-col gap-3">
+          {v4SwapModal.candidates.length > 0 ? (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Eligible Candidate</label>
+              <select
+                className="w-full rounded-lg border border-slate-200 p-2 text-sm text-slate-800"
+                value={v4SwapModal.coachId}
+                onChange={e => setV4SwapModal(prev => ({ ...prev, coachId: e.target.value }))}
+              >
+                {v4SwapModal.candidates.map((c: any, i: number) => {
+                  const cid = String(c._id || c.id || c.coachId || i);
+                  return <option key={cid} value={cid}>{c.name || cid}</option>;
+                })}
+              </select>
+            </div>
+          ) : (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Replacement Coach ID</label>
+              <input
+                className="w-full rounded-lg border border-slate-200 p-2 text-sm text-slate-800"
+                value={v4SwapModal.coachId}
+                onChange={e => setV4SwapModal(prev => ({ ...prev, coachId: e.target.value }))}
+                placeholder="Enter Coach ID"
+              />
+            </div>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setV4SwapModal(prev => ({ ...prev, open: false }))} disabled={v4SwapModal.saving}>Cancel</Button>
+            <Button variant="primary" onClick={handleAssignReplacement} disabled={v4SwapModal.saving}>
+              {v4SwapModal.saving ? 'Assigning...' : 'Assign Coach'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={v4ActionModal.open}
+        onClose={() => setV4ActionModal(prev => ({ ...prev, open: false }))}
+        title={v4ActionModal.type === 'dispute' ? `Resolve Dispute (${v4ActionModal.decision})` : v4ActionModal.type === 'recon_refund' ? 'Refund Checkout Mismatch' : 'Reconcile Refund'}
+      >
+        <div className="flex flex-col gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Reason *</label>
+            <textarea
+              className="w-full rounded-lg border border-slate-200 p-2.5 text-sm text-slate-800"
+              rows={3}
+              value={v4ActionModal.reason}
+              onChange={e => setV4ActionModal(prev => ({ ...prev, reason: e.target.value }))}
+              placeholder="Enter reason..."
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setV4ActionModal(prev => ({ ...prev, open: false }))} disabled={v4ActionModal.saving}>Cancel</Button>
+            <Button variant="primary" onClick={handleV4ActionSubmit} disabled={v4ActionModal.saving}>
+              {v4ActionModal.saving ? 'Submitting...' : 'Confirm'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
 
       <Modal
         open={evidenceModalOpen}

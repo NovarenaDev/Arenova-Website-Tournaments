@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import {
   Star, CheckCircle, XCircle, Clock, ChevronDown, ChevronUp,
   Ban, Trash2, Phone, Mail, Award, RotateCw, Edit2, Coins, RotateCcw,
-  ChevronRight, Upload, FileText, ExternalLink, Lock
+  ChevronRight, Upload, FileText, ExternalLink, Lock, MapPin
 } from 'lucide-react';
 import {
   Card, CardHeader, CardTitle, CardContent, Badge, Avatar, Button,
@@ -12,7 +12,15 @@ import {
 import {
   getAdminCoaches, getAdminCoach, approveKyc, updateCoachPricing,
   rejectKyc, banCoach, deleteAdminCoach, uploadImage, updateAdminCoach,
-  getMediaSignedUrl, withAdminDocToken, extractDataList
+  getMediaSignedUrl, withAdminDocToken, extractDataList,
+  getAdminBaseChanges, reviewAdminBaseChange,
+  getCoachEmploymentV2, updateCoachEmploymentV2,
+  getAdminLeavesV2, getAdminLeaveAffectedWorkV2, reviewAdminLeaveV2,
+  getAdminPayrollsV2, createAdminPayrollV2, calculateAdminPayrollV2,
+  approveAdminPayrollV2, recordAdminPayrollPaymentV2, closeAdminPayrollV2,
+  getAdminCancellationsV2, reviewAdminCancellationV2, adjustAdminCancellationV2,
+  getAdminPayrollAdjustmentsV2, reviewAdminPayrollAdjustmentV2,
+  getAdminCoachingSessionsV2, cancelAdminSessionV2, getAdminSwapsV2
 } from '../../api';
 import { useAuth } from '../../contexts/AuthContext';
 import type { Coach } from '../../types';
@@ -492,6 +500,18 @@ export default function CoachesPage() {
   } | null>(null);
   const [approveErrors, setApproveErrors] = useState<{ individualPrice?: string; groupPricePerPerson?: string; submit?: string }>({});
   const [approving, setApproving] = useState(false);
+  const [baseChangeInfo, setBaseChangeInfo] = useState<{
+    id: string;
+    status: string;
+    lat?: number;
+    lng?: number;
+    prevLat?: number;
+    prevLng?: number;
+    reason?: string;
+  } | null>(null);
+  const [baseLoading, setBaseLoading] = useState(false);
+  const [baseReason, setBaseReason] = useState('Location verified');
+  const [baseBusy, setBaseBusy] = useState(false);
 
   const [pricingModal, setPricingModal] = useState<{
     id: string;
@@ -508,16 +528,125 @@ export default function CoachesPage() {
 
   const [rejectModal, setRejectModal] = useState<{ id: string; name: string; reason: string } | null>(null);
   const [banModal, setBanModal]       = useState<{ id: string; name: string; reason: string } | null>(null);
-  const [deleteModal, setDeleteModal] = useState<{ id: string; name: string } | null>(null);
+  const [deleteModal, setDeleteModal] = useState<{ id: string; name: string; coach?: any } | null>(null);
+  const [deleteChecks, setDeleteChecks] = useState<{ loading: boolean; sessions: any[]; leaves: any[]; swaps: any[]; employment: any[]; payrolls: any[]; error: string; deleting: boolean }>({
+    loading: false, sessions: [], leaves: [], swaps: [], employment: [], payrolls: [], error: '', deleting: false
+  });
 
   const [avatarUpload, setAvatarUpload] = useState<{ coachId: string; coachName: string } | null>(null);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [avatarError, setAvatarError] = useState('');
 
   const [actionCoach, setActionCoach] = useState<any | null>(null);
+  const [workforceModal, setWorkforceModal] = useState<{ open: boolean; tab: 'leave' | 'payroll' | 'cancellations'; loading: boolean }>({ open: false, tab: 'leave', loading: false });
+  const [v2Leaves, setV2Leaves] = useState<any[]>([]);
+  const [v2Payrolls, setV2Payrolls] = useState<any[]>([]);
+  const [v2Cancellations, setV2Cancellations] = useState<any[]>([]);
+  const [v2Adjustments, setV2Adjustments] = useState<any[]>([]);
+  const [v2PayrollForm, setV2PayrollForm] = useState({ coachId: '', month: new Date().toISOString().slice(0, 7), reason: 'Monthly payroll run' });
+  const [v2DetailText, setV2DetailText] = useState<{ title: string; data: any } | null>(null);
+  const [empModal, setEmpModal] = useState<{ open: boolean; coach?: any; coachId: string; coachName: string; data: any; month: string; type: 'TEMPORARY' | 'PERMANENT'; salaryRupees: string; loading: boolean; saving: boolean }>({
+    open: false, coach: null, coachId: '', coachName: '', data: null, month: new Date().toISOString().slice(0, 7), type: 'TEMPORARY', salaryRupees: '', loading: false, saving: false
+  });
+
+  const loadWorkforceTab = async (tab: 'leave' | 'payroll' | 'cancellations') => {
+    setWorkforceModal({ open: true, tab, loading: true });
+    try {
+      if (tab === 'leave') {
+        const res = await getAdminLeavesV2({ limit: 100 });
+        setV2Leaves(extractDataList(res));
+      } else if (tab === 'payroll') {
+        const res = await getAdminPayrollsV2({ limit: 100 });
+        setV2Payrolls(extractDataList(res));
+      } else {
+        const [cRes, aRes] = await Promise.allSettled([
+          getAdminCancellationsV2({ limit: 100 }),
+          getAdminPayrollAdjustmentsV2({ limit: 100 })
+        ]);
+        setV2Cancellations(cRes.status === 'fulfilled' ? extractDataList(cRes.value) : []);
+        setV2Adjustments(aRes.status === 'fulfilled' ? extractDataList(aRes.value) : []);
+      }
+    } catch {
+      if (tab === 'leave') setV2Leaves([]);
+      else if (tab === 'payroll') setV2Payrolls([]);
+      else { setV2Cancellations([]); setV2Adjustments([]); }
+    } finally {
+      setWorkforceModal(prev => ({ ...prev, loading: false }));
+    }
+  };
+
+  const openEmploymentModal = async (coach: any) => {
+    const coachId = coach.id || coach._id;
+    setEmpModal({
+      open: true,
+      coach,
+      coachId,
+      coachName: coach.name || 'Coach',
+      data: null,
+      month: new Date().toISOString().slice(0, 7),
+      type: 'TEMPORARY',
+      salaryRupees: '',
+      loading: true,
+      saving: false
+    });
+    try {
+      const res: any = await getCoachEmploymentV2(coachId);
+      const raw = res?.data ?? res;
+      const list = Array.isArray(raw) ? raw : Array.isArray(raw?.records) ? raw.records : (raw && typeof raw === 'object' && (raw.type || raw.month) ? [raw] : []);
+      const latest = list[0];
+      setEmpModal(prev => ({
+        ...prev,
+        data: list,
+        type: (latest?.type === 'PERMANENT' ? 'PERMANENT' : 'TEMPORARY'),
+        salaryRupees: latest?.salaryPaise ? String(Math.round(latest.salaryPaise / 100)) : '',
+        loading: false
+      }));
+    } catch {
+      setEmpModal(prev => ({ ...prev, data: [], loading: false }));
+    }
+  };
+
+  const handleSaveEmployment = async () => {
+    try {
+      setEmpModal(prev => ({ ...prev, saving: true }));
+      const salaryNum = Number(empModal.salaryRupees);
+      await updateCoachEmploymentV2(empModal.coachId, empModal.month, {
+        type: empModal.type,
+        ...(empModal.type === 'PERMANENT' && !Number.isNaN(salaryNum) && salaryNum > 0 ? { salaryPaise: Math.round(salaryNum * 100) } : {})
+      });
+      setEmpModal(prev => ({ ...prev, open: false, saving: false }));
+    } catch (err: any) {
+      alert(err?.message || 'Failed to update employment');
+      setEmpModal(prev => ({ ...prev, saving: false }));
+    }
+  };
+
+  const findCoachBaseChange = async (coachId: string, coachUserId?: string) => {
+    const res = await getAdminBaseChanges({ limit: 100 });
+    const list = extractDataList<any>(res);
+    const matches = list.filter((item: any) => {
+      const cId = typeof item.coachId === 'object' ? (item.coachId?._id || item.coachId?.id) : (item.coachId || (typeof item.coach === 'object' ? (item.coach?._id || item.coach?.id) : item.coach));
+      const uId = typeof item.userId === 'object' ? (item.userId?._id || item.userId?.id) : (item.userId || (typeof item.user === 'object' ? (item.user?._id || item.user?.id) : item.user));
+      return (cId && String(cId) === String(coachId)) || (coachUserId && uId && String(uId) === String(coachUserId));
+    });
+    if (matches.length === 0) return null;
+    const pendingMatch = matches.find((m: any) => String(m.status || '').toLowerCase() === 'pending');
+    const chosen = pendingMatch || matches[0];
+    return {
+      id: String(chosen._id || chosen.id),
+      status: String(chosen.status || 'pending').toLowerCase(),
+      lat: chosen.lat ?? chosen.latitude ?? chosen.requestedBase?.lat ?? chosen.location?.lat,
+      lng: chosen.lng ?? chosen.longitude ?? chosen.requestedBase?.lng ?? chosen.location?.lng,
+      prevLat: chosen.previousBase?.lat ?? chosen.currentBase?.lat,
+      prevLng: chosen.previousBase?.lng ?? chosen.currentBase?.lng,
+      reason: chosen.reason || '',
+    };
+  };
 
   const openApproveModal = async (coach: any) => {
     const coachId = coach.id || coach._id;
+    const rawUid = typeof coach.userId === 'object' ? (coach.userId?._id || coach.userId?.id) : (coach.userId || (typeof coach.user === 'object' ? (coach.user?._id || coach.user?.id) : coach.user));
+    const coachUserId = rawUid ? String(rawUid) : undefined;
     const indPrice = getCoachIndPrice(coach);
     const grpPrice = getCoachGrpPrice(coach);
     const reqInd = getCoachRequestedIndPrice(coach) || indPrice;
@@ -529,6 +658,9 @@ export default function CoachesPage() {
     const coachKyc = resolveCoachKyc(coach);
 
     setApproveErrors({});
+    setBaseChangeInfo(null);
+    setBaseReason('Location verified');
+    setBaseLoading(true);
     setApproveModal({
       id: coachId,
       name: coach.name || 'Coach',
@@ -543,8 +675,35 @@ export default function CoachesPage() {
     });
 
     try {
-      const res = await getAdminCoach(coachId);
-      const detail = res?.data || res?.coach || res;
+      const [detailRes, baseMatch] = await Promise.all([
+        getAdminCoach(coachId).catch(() => null),
+        findCoachBaseChange(coachId, coachUserId).catch(() => null),
+      ]);
+      const detail = detailRes?.data || detailRes?.coach || detailRes;
+      const src = detail || coach;
+      const regBase = src?.registeredBase || src?.baseLocation || src?.base || src?.location || {};
+      const coords = Array.isArray(regBase?.coordinates) ? regBase.coordinates : (Array.isArray(src?.location?.coordinates) ? src.location.coordinates : null);
+      const regLat = regBase?.lat ?? regBase?.latitude ?? src?.baseLat ?? src?.lat ?? (coords ? coords[1] : undefined);
+      const regLng = regBase?.lng ?? regBase?.longitude ?? src?.baseLng ?? src?.lng ?? (coords ? coords[0] : undefined);
+
+      if (baseMatch) {
+        setBaseChangeInfo({
+          ...baseMatch,
+          lat: baseMatch.lat ?? regLat,
+          lng: baseMatch.lng ?? regLng,
+        });
+      } else if (regLat !== undefined && regLng !== undefined) {
+        setBaseChangeInfo({
+          id: '',
+          status: 'approved',
+          lat: regLat,
+          lng: regLng,
+          reason: '',
+        });
+      } else {
+        setBaseChangeInfo(null);
+      }
+
       if (detail) {
         const freshEmail = getCoachEmail(detail) || coachEmail;
         const freshPhone = getCoachPhone(detail) || coachPhone;
@@ -577,6 +736,8 @@ export default function CoachesPage() {
       }
     } catch {
 
+    } finally {
+      setBaseLoading(false);
     }
   };
 
@@ -810,6 +971,21 @@ export default function CoachesPage() {
     return { valid: true, value: num };
   };
 
+  const handleBaseReview = async (decision: 'APPROVE' | 'REJECT') => {
+    if (!baseChangeInfo?.id) return;
+    const reasonText = baseReason.trim() || (decision === 'APPROVE' ? 'Location verified' : 'Location rejected by admin');
+    setApproveErrors({});
+    try {
+      setBaseBusy(true);
+      await reviewAdminBaseChange(baseChangeInfo.id, decision, reasonText);
+      setBaseChangeInfo(prev => prev ? { ...prev, status: decision === 'APPROVE' ? 'approved' : 'rejected', reason: reasonText } : null);
+    } catch (err: any) {
+      setApproveErrors({ submit: err?.message || `Failed to ${decision.toLowerCase()} base location.` });
+    } finally {
+      setBaseBusy(false);
+    }
+  };
+
   const handleApproveConfirm = async () => {
     if (!approveModal) return;
     const { id } = approveModal;
@@ -845,24 +1021,44 @@ export default function CoachesPage() {
 
     try {
       setApproving(true);
+      if (baseChangeInfo && baseChangeInfo.status === 'pending') {
+        await reviewAdminBaseChange(baseChangeInfo.id, 'APPROVE', baseReason.trim() || 'Location verified');
+        setBaseChangeInfo(prev => prev ? { ...prev, status: 'approved' } : null);
+      }
       if (approveModal.kyc !== 'approved') {
         try {
           await approveKyc(id, indPrice, grpPrice);
         } catch (err: any) {
           if (err?.status === 409) {
-            const detailRes = await getAdminCoach(id).catch(() => null);
-            const detail = detailRes?.data || detailRes?.coach || detailRes;
-            const serverKyc = detail ? resolveCoachKyc(detail) : '';
-            if (serverKyc === 'approved' || /already|approved/i.test(String(err?.message || ''))) {
-              markCoachApprovedInState();
-              await load();
-              return;
+            if (/base/i.test(String(err?.message || ''))) {
+              const targetCoach = coaches.find(c => (c.id || (c as any)._id) === id);
+              const rawUid = targetCoach ? (typeof (targetCoach as any).userId === 'object' ? (targetCoach as any).userId?._id : (targetCoach as any).userId) : undefined;
+              const freshBase = await findCoachBaseChange(id, rawUid ? String(rawUid) : undefined).catch(() => null);
+              if (freshBase && freshBase.status === 'pending') {
+                await reviewAdminBaseChange(freshBase.id, 'APPROVE', baseReason.trim() || 'Location verified');
+                setBaseChangeInfo({ ...freshBase, status: 'approved' });
+                await approveKyc(id, indPrice, grpPrice);
+              } else {
+                throw new Error('Approve the registered coach base first: no pending base location request was found for this coach.');
+              }
+            } else {
+              const detailRes = await getAdminCoach(id).catch(() => null);
+              const detail = detailRes?.data || detailRes?.coach || detailRes;
+              const serverKyc = detail ? resolveCoachKyc(detail) : '';
+              if (serverKyc === 'approved' || /already|approved/i.test(String(err?.message || ''))) {
+                markCoachApprovedInState();
+                await load();
+                return;
+              }
+              throw err;
             }
+          } else {
+            throw err;
           }
-          throw err;
         }
       }
 
+      await getAdminCoach(id).catch(() => null);
       markCoachApprovedInState();
       await load();
     } catch (err: any) {
@@ -983,16 +1179,45 @@ export default function CoachesPage() {
     }
   };
 
+  const openDeleteModal = async (id: string, name: string, coach?: any) => {
+    setDeleteModal({ id, name, coach });
+    setDeleteChecks({ loading: true, sessions: [], leaves: [], swaps: [], employment: [], payrolls: [], error: '', deleting: false });
+    try {
+      const [sRes, lRes, swRes, eRes, pRes] = await Promise.allSettled([
+        getAdminCoachingSessionsV2({ limit: 200 }),
+        getAdminLeavesV2({ limit: 200 }),
+        getAdminSwapsV2({ limit: 200 }),
+        getCoachEmploymentV2(id),
+        getAdminPayrollsV2({ limit: 200 })
+      ]);
+      const matchCoach = (obj: any) => {
+        const cid = typeof obj?.coachId === 'object' ? (obj.coachId?._id || obj.coachId?.id) : (obj?.coachId || obj?.coach?._id || obj?.coach?.id || obj?.originalCoachId);
+        return cid && String(cid) === String(id);
+      };
+      const sessions = (sRes.status === 'fulfilled' ? extractDataList(sRes.value) : []).filter((s: any) => matchCoach(s) && !['cancelled', 'completed'].includes(String(s.status || '').toLowerCase()));
+      const leaves = (lRes.status === 'fulfilled' ? extractDataList(lRes.value) : []).filter((l: any) => matchCoach(l) && String(l.status || '').toUpperCase() === 'PENDING');
+      const swaps = (swRes.status === 'fulfilled' ? extractDataList(swRes.value) : []).filter((sw: any) => matchCoach(sw) && String(sw.status || '').toUpperCase() === 'PENDING');
+      const rawEmp = eRes.status === 'fulfilled' ? ((eRes.value as any)?.data ?? eRes.value) : [];
+      const employment = Array.isArray(rawEmp) ? rawEmp : Array.isArray(rawEmp?.records) ? rawEmp.records : (rawEmp && typeof rawEmp === 'object' && (rawEmp.type || rawEmp.month) ? [rawEmp] : []);
+      const payrolls = (pRes.status === 'fulfilled' ? extractDataList(pRes.value) : []).filter(matchCoach);
+      setDeleteChecks({ loading: false, sessions, leaves, swaps, employment, payrolls, error: '', deleting: false });
+    } catch {
+      setDeleteChecks(prev => ({ ...prev, loading: false }));
+    }
+  };
+
   const handleDeleteConfirm = async () => {
     if (!deleteModal) return;
     const { id } = deleteModal;
     try {
+      setDeleteChecks(prev => ({ ...prev, deleting: true, error: '' }));
       await deleteAdminCoach(id);
       setCoaches(prev => prev.filter(c => c.id !== id));
       setApps(prev => prev.filter(a => (a.id || a._id) !== id));
       setDeleteModal(null);
     } catch (err: any) {
-      alert(err.message || 'Delete failed');
+      const cleanMsg = String(err?.message || 'Delete failed').replace(/\b[vV][24]\s+/g, '');
+      setDeleteChecks(prev => ({ ...prev, deleting: false, error: cleanMsg }));
     }
   };
 
@@ -1207,6 +1432,9 @@ export default function CoachesPage() {
         <CardHeader className="py-4">
           <CardTitle className="text-base font-bold text-slate-900">All Coaches ({filtered.length})</CardTitle>
           <div className="flex items-center gap-2 flex-wrap">
+            <Button variant="outline" className="h-8 text-xs" onClick={() => loadWorkforceTab('leave')}>
+              Workforce & Payroll
+            </Button>
             <SearchBar value={search} onChange={setSearch} placeholder="Search by name, email, phone, sport..." />
             <div className="flex gap-1.5 flex-wrap">
               {FILTERS.map(f => {
@@ -1615,6 +1843,71 @@ export default function CoachesPage() {
             )}
           </div>
 
+          <div className="bg-slate-50 border border-slate-200/90 rounded-xl p-3.5 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-slate-800 text-xs flex items-center gap-1.5">
+                <MapPin className="h-3.5 w-3.5 text-[#F05A22]" /> Registered Base Location
+              </span>
+              {baseLoading ? (
+                <span className="text-[10px] text-slate-500">Checking...</span>
+              ) : baseChangeInfo ? (
+                <Badge className={baseChangeInfo.status === 'approved' ? 'badge-green' : baseChangeInfo.status === 'rejected' ? 'badge-red' : 'badge-amber'}>
+                  {baseChangeInfo.status}
+                </Badge>
+              ) : (
+                <span className="text-[10px] text-slate-500">No pending base request</span>
+              )}
+            </div>
+            {baseChangeInfo && (
+              <div className="space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-lg px-3 py-2">
+                  <span className="text-slate-600">
+                    {baseChangeInfo.status === 'approved' ? 'Approved Base:' : 'Requested Base:'}{' '}
+                    <strong className="text-slate-900 font-mono">
+                      {baseChangeInfo.lat !== undefined && baseChangeInfo.lng !== undefined
+                        ? `${Number(baseChangeInfo.lat).toFixed(4)}, ${Number(baseChangeInfo.lng).toFixed(4)}`
+                        : 'Submitted'}
+                    </strong>
+                  </span>
+                  {baseChangeInfo.prevLat !== undefined && baseChangeInfo.prevLng !== undefined && (
+                    <span className="text-[11px] text-slate-500 font-mono">
+                      Current: {Number(baseChangeInfo.prevLat).toFixed(4)}, {Number(baseChangeInfo.prevLng).toFixed(4)}
+                    </span>
+                  )}
+                </div>
+                {baseChangeInfo.status === 'pending' && (
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={baseReason}
+                      onChange={e => setBaseReason(e.target.value)}
+                      placeholder="Review reason (e.g. Location verified)"
+                      className="input-field h-8 text-xs py-1 flex-1"
+                    />
+                    <div className="flex gap-1.5">
+                      <Button
+                        variant="primary"
+                        disabled={baseBusy}
+                        onClick={() => handleBaseReview('APPROVE')}
+                        className="h-8 px-2.5 text-[11px]"
+                      >
+                        Approve Base
+                      </Button>
+                      <Button
+                        variant="danger"
+                        disabled={baseBusy}
+                        onClick={() => handleBaseReview('REJECT')}
+                        className="h-8 px-2.5 text-[11px]"
+                      >
+                        Reject Base
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           {approveErrors.submit && (
             <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
               {approveErrors.submit}
@@ -1995,14 +2288,26 @@ export default function CoachesPage() {
                 )}
               </div>
 
+              <button
+                className="w-full py-2 px-3 rounded-xl text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 transition-colors cursor-pointer"
+                onClick={() => {
+                  const target = actionCoach;
+                  setActionCoach(null);
+                  openEmploymentModal(target);
+                }}
+              >
+                Manage Employment Type
+              </button>
+
               <div className="pt-2 border-t border-slate-100">
                 <button
                   className="w-full flex items-center justify-between p-3 rounded-xl border border-rose-200 bg-rose-50/50 hover:bg-rose-50 transition-colors text-left cursor-pointer"
                   onClick={() => {
                     const id = actionCoach.id || actionCoach._id;
                     const name = actionCoach.name || 'Coach';
+                    const target = actionCoach;
                     setActionCoach(null);
-                    setDeleteModal({ id, name });
+                    openDeleteModal(id, name, target);
                   }}
                 >
                   <div className="flex items-center gap-2.5">
@@ -2020,15 +2325,336 @@ export default function CoachesPage() {
         )}
       </Modal>
 
-      <ConfirmDialog
-        open={!!deleteModal}
-        onClose={() => setDeleteModal(null)}
-        onConfirm={handleDeleteConfirm}
-        title="Delete Coach"
-        message={`Are you sure you want to delete coach ${deleteModal?.name}? This action cannot be undone.`}
-        confirmLabel="Delete"
-        danger={true}
-      />
+      <Modal open={!!deleteModal} onClose={() => setDeleteModal(null)} title={`Delete Coach — ${deleteModal?.name || ''}`} size="lg">
+        <div className="space-y-4">
+          <p className="text-xs text-slate-600">
+            Review and clear any active commitments below before deleting. Accounts with saved employment or financial history are retained by the server (use Suspend/Ban instead).
+          </p>
+
+          {deleteChecks.loading ? (
+            <p className="text-xs text-slate-500 py-6 text-center">Checking coach commitments and history...</p>
+          ) : (
+            <div className="space-y-3 max-h-80 overflow-auto">
+              <div className="rounded-xl border border-slate-200 p-3 bg-slate-50 space-y-2">
+                <p className="text-xs font-bold text-slate-800">Active Coaching Sessions ({deleteChecks.sessions.length})</p>
+                {deleteChecks.sessions.length === 0 ? (
+                  <p className="text-[11px] text-slate-500">No active sessions assigned.</p>
+                ) : deleteChecks.sessions.map((s: any, idx: number) => {
+                  const sid = String(s._id || s.id || idx);
+                  return (
+                    <div key={sid} className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs">
+                      <span className="truncate">{s.sport || 'Session'} · {s.date || (s.startAt ? new Date(s.startAt).toLocaleDateString('en-IN') : sid)}</span>
+                      <Button variant="danger" className="h-6 text-[10px] px-2" onClick={async () => {
+                        try {
+                          const key = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `del-${Date.now()}`;
+                          await cancelAdminSessionV2(sid, 'Cancelled prior to coach removal', key, typeof s.revision === 'number' ? s.revision : undefined);
+                          if (deleteModal) openDeleteModal(deleteModal.id, deleteModal.name);
+                        } catch (e: any) { alert(e?.message || 'Failed to cancel session'); }
+                      }}>Cancel Session</Button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="rounded-xl border border-slate-200 p-3 bg-slate-50 space-y-2">
+                <p className="text-xs font-bold text-slate-800">Pending Leave Requests ({deleteChecks.leaves.length})</p>
+                {deleteChecks.leaves.length === 0 ? (
+                  <p className="text-[11px] text-slate-500">No pending leave requests.</p>
+                ) : deleteChecks.leaves.map((l: any, idx: number) => {
+                  const lid = String(l._id || l.id || idx);
+                  return (
+                    <div key={lid} className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs">
+                      <span className="truncate">{l.startDate || ''} → {l.endDate || ''}</span>
+                      <div className="flex gap-1">
+                        <Button variant="primary" className="h-6 text-[10px] px-2" onClick={async () => {
+                          try { await reviewAdminLeaveV2(lid, 'APPROVE', 'Resolved before coach deletion'); if (deleteModal) openDeleteModal(deleteModal.id, deleteModal.name); }
+                          catch (e: any) { alert(e?.message || 'Failed'); }
+                        }}>Approve</Button>
+                        <Button variant="danger" className="h-6 text-[10px] px-2" onClick={async () => {
+                          try { await reviewAdminLeaveV2(lid, 'REJECT', 'Resolved before coach deletion'); if (deleteModal) openDeleteModal(deleteModal.id, deleteModal.name); }
+                          catch (e: any) { alert(e?.message || 'Failed'); }
+                        }}>Reject</Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-xs">
+                <div className="rounded-xl border border-slate-200 p-2.5 bg-slate-50">
+                  <p className="text-[10px] uppercase text-slate-500">Pending Swaps</p>
+                  <p className="font-bold text-slate-900 mt-0.5">{deleteChecks.swaps.length}</p>
+                </div>
+                <div className="rounded-xl border border-slate-200 p-2.5 bg-slate-50">
+                  <p className="text-[10px] uppercase text-slate-500">Employment Records</p>
+                  <p className="font-bold text-slate-900 mt-0.5">{deleteChecks.employment.length}</p>
+                </div>
+                <div className="rounded-xl border border-slate-200 p-2.5 bg-slate-50">
+                  <p className="text-[10px] uppercase text-slate-500">Payroll Runs</p>
+                  <p className="font-bold text-slate-900 mt-0.5">{deleteChecks.payrolls.length}</p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {deleteChecks.error && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700 space-y-2">
+              <p className="font-semibold">{deleteChecks.error}</p>
+              <Button variant="outline" className="h-7 text-[11px]" onClick={() => {
+                if (!deleteModal) return;
+                const { id, name } = deleteModal;
+                setDeleteModal(null);
+                setBanModal({ id, name, reason: '' });
+              }}>Suspend / Ban Coach Instead</Button>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+            <Button
+              variant="outline"
+              onClick={() => {
+                const backCoach = deleteModal?.coach;
+                setDeleteModal(null);
+                if (backCoach) setActionCoach(backCoach);
+              }}
+              disabled={deleteChecks.deleting}
+            >
+              ← Back
+            </Button>
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={() => setDeleteModal(null)} disabled={deleteChecks.deleting}>Cancel</Button>
+              <Button variant="danger" onClick={handleDeleteConfirm} disabled={deleteChecks.deleting || deleteChecks.loading}>
+                {deleteChecks.deleting ? 'Deleting...' : 'Delete Coach'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal open={empModal.open} onClose={() => setEmpModal(prev => ({ ...prev, open: false }))} title={`Employment Type — ${empModal.coachName}`}>
+        {empModal.loading ? (
+          <p className="text-xs text-slate-500 py-6 text-center">Loading employment history...</p>
+        ) : (
+          <div className="flex flex-col gap-3">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Month (YYYY-MM)</label>
+                <Input value={empModal.month} onChange={e => setEmpModal(prev => ({ ...prev, month: e.target.value }))} />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Type</label>
+                <select
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-800"
+                  value={empModal.type}
+                  onChange={e => setEmpModal(prev => ({ ...prev, type: e.target.value as 'TEMPORARY' | 'PERMANENT' }))}
+                >
+                  <option value="TEMPORARY">TEMPORARY</option>
+                  <option value="PERMANENT">PERMANENT</option>
+                </select>
+              </div>
+            </div>
+            {empModal.type === 'PERMANENT' && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Monthly Salary (₹)</label>
+                <Input type="number" value={empModal.salaryRupees} onChange={e => setEmpModal(prev => ({ ...prev, salaryRupees: e.target.value }))} placeholder="e.g. 25000" />
+              </div>
+            )}
+            {Array.isArray(empModal.data) && empModal.data.length > 0 ? (
+              <div className="space-y-1.5 max-h-40 overflow-auto">
+                <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">Employment History</p>
+                {empModal.data.map((item: any, idx: number) => (
+                  <div key={idx} className="flex items-center justify-between text-xs bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                    <span className="font-medium text-slate-700">{item.month || 'Current'}</span>
+                    <div className="flex items-center gap-2">
+                      <Badge className={item.type === 'PERMANENT' ? 'badge-green' : 'badge-blue'}>{item.type || 'TEMPORARY'}</Badge>
+                      {item.salaryPaise ? <span className="font-semibold text-slate-800">₹{Math.round(item.salaryPaise / 100).toLocaleString()}</span> : null}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-400">No prior employment records yet.</p>
+            )}
+            <div className="flex items-center justify-between gap-2 pt-2">
+              <Button
+                variant="outline"
+                onClick={() => {
+                  const backCoach = empModal.coach;
+                  setEmpModal(prev => ({ ...prev, open: false }));
+                  if (backCoach) setActionCoach(backCoach);
+                }}
+                disabled={empModal.saving}
+              >
+                ← Back
+              </Button>
+              <div className="flex gap-2">
+                <Button variant="outline" onClick={() => setEmpModal(prev => ({ ...prev, open: false }))} disabled={empModal.saving}>Cancel</Button>
+                <Button variant="primary" onClick={handleSaveEmployment} disabled={empModal.saving}>
+                  {empModal.saving ? 'Saving...' : 'Save Employment'}
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <Modal open={workforceModal.open} onClose={() => setWorkforceModal(prev => ({ ...prev, open: false }))} title="Workforce, Leave & Payroll" size="lg">
+        <div className="flex flex-col gap-4">
+          <div className="flex gap-2 flex-wrap">
+            <FilterPill label="Leave Requests" active={workforceModal.tab === 'leave'} onClick={() => loadWorkforceTab('leave')} />
+            <FilterPill label="Payroll Runs" active={workforceModal.tab === 'payroll'} onClick={() => loadWorkforceTab('payroll')} />
+            <FilterPill label="Cancellations & Adjustments" active={workforceModal.tab === 'cancellations'} onClick={() => loadWorkforceTab('cancellations')} />
+          </div>
+
+          {workforceModal.loading ? (
+            <p className="text-xs text-slate-500 py-8 text-center">Loading records...</p>
+          ) : workforceModal.tab === 'leave' ? (
+            v2Leaves.length === 0 ? (
+              <p className="text-xs text-slate-500 py-6 text-center">No leave requests found.</p>
+            ) : (
+              <div className="space-y-2 max-h-96 overflow-auto">
+                {v2Leaves.map((l: any, i: number) => {
+                  const id = String(l._id || l.id || i);
+                  const st = String(l.status || 'PENDING').toUpperCase();
+                  return (
+                    <div key={id} className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-900 truncate">{l.coach?.name || l.coachName || l.coachId || id}</p>
+                        <p className="text-[11px] text-slate-600">{l.startDate || ''} → {l.endDate || ''} · {st}</p>
+                      </div>
+                      <div className="flex gap-1.5 flex-shrink-0">
+                        <Button variant="outline" className="h-7 text-[10px] px-2" onClick={async () => {
+                          try {
+                            const r: any = await getAdminLeaveAffectedWorkV2(id);
+                            setV2DetailText({ title: `Affected Work (${id})`, data: r?.data ?? r });
+                          } catch (e: any) { alert(e?.message || 'Failed'); }
+                        }}>Affected</Button>
+                        {st === 'PENDING' && (
+                          <>
+                            <Button variant="primary" className="h-7 text-[10px] px-2" onClick={async () => {
+                              try { await reviewAdminLeaveV2(id, 'APPROVE', 'Approved by admin'); await loadWorkforceTab('leave'); }
+                              catch (e: any) { alert(e?.message || 'Failed'); }
+                            }}>Approve</Button>
+                            <Button variant="danger" className="h-7 text-[10px] px-2" onClick={async () => {
+                              try { await reviewAdminLeaveV2(id, 'REJECT', 'Rejected by admin'); await loadWorkforceTab('leave'); }
+                              catch (e: any) { alert(e?.message || 'Failed'); }
+                            }}>Reject</Button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )
+          ) : workforceModal.tab === 'payroll' ? (
+            <div className="space-y-3">
+              <div className="grid grid-cols-3 gap-2">
+                <Input placeholder="Coach ID" value={v2PayrollForm.coachId} onChange={e => setV2PayrollForm(prev => ({ ...prev, coachId: e.target.value }))} />
+                <Input placeholder="YYYY-MM" value={v2PayrollForm.month} onChange={e => setV2PayrollForm(prev => ({ ...prev, month: e.target.value }))} />
+                <Button variant="primary" className="h-9 text-xs" onClick={async () => {
+                  if (!v2PayrollForm.coachId.trim()) { alert('Enter Coach ID'); return; }
+                  try { await createAdminPayrollV2(v2PayrollForm); await loadWorkforceTab('payroll'); }
+                  catch (e: any) { alert(e?.message || 'Failed to create payroll'); }
+                }}>Create Payroll</Button>
+              </div>
+              <div className="space-y-2 max-h-80 overflow-auto">
+                {v2Payrolls.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-6 text-center">No payroll runs found.</p>
+                ) : v2Payrolls.map((p: any, i: number) => {
+                  const id = String(p._id || p.id || i);
+                  return (
+                    <div key={id} className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-900 truncate">{p.coach?.name || p.coachId || id} · {p.month || ''}</p>
+                        <p className="text-[11px] text-slate-600">{p.status || 'DRAFT'} · ₹{((p.netPayPaise || p.amountPaise || 0) / 100).toFixed(2)}</p>
+                      </div>
+                      <div className="flex gap-1 flex-wrap flex-shrink-0">
+                        <Button variant="outline" className="h-7 text-[10px] px-2" onClick={async () => {
+                          try { await calculateAdminPayrollV2(id, 'Recalculated by admin'); await loadWorkforceTab('payroll'); }
+                          catch (e: any) { alert(e?.message || 'Failed'); }
+                        }}>Calculate</Button>
+                        <Button variant="primary" className="h-7 text-[10px] px-2" onClick={async () => {
+                          try { await approveAdminPayrollV2(id, typeof p.revision === 'number' ? p.revision : 1, 'Approved by admin'); await loadWorkforceTab('payroll'); }
+                          catch (e: any) { alert(e?.message || 'Failed'); }
+                        }}>Approve</Button>
+                        <Button variant="outline" className="h-7 text-[10px] px-2" onClick={async () => {
+                          try {
+                            await recordAdminPayrollPaymentV2(id, {
+                              paymentReference: `PAY-${Date.now()}`,
+                              amountPaise: p.netPayPaise || p.amountPaise || 0,
+                              paidAt: new Date().toISOString(),
+                              reason: 'Recorded by admin'
+                            });
+                            await loadWorkforceTab('payroll');
+                          } catch (e: any) { alert(e?.message || 'Failed'); }
+                        }}>Pay</Button>
+                        <Button variant="danger" className="h-7 text-[10px] px-2" onClick={async () => {
+                          try { await closeAdminPayrollV2(id, 'Closed by admin'); await loadWorkforceTab('payroll'); }
+                          catch (e: any) { alert(e?.message || 'Failed'); }
+                        }}>Close</Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3 max-h-96 overflow-auto">
+              <p className="text-xs font-bold text-slate-700">Coach Cancellations ({v2Cancellations.length})</p>
+              {v2Cancellations.map((c: any, i: number) => {
+                const id = String(c._id || c.id || i);
+                return (
+                  <div key={id} className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900 truncate">{c.coach?.name || c.coachId || id}</p>
+                      <p className="text-[11px] text-slate-600 truncate">{c.reason || c.status || 'PENDING'}</p>
+                    </div>
+                    <div className="flex gap-1 flex-shrink-0">
+                      <Button variant="primary" className="h-7 text-[10px] px-2" onClick={async () => {
+                        try { await reviewAdminCancellationV2(id, { decision: 'APPROVE', reason: 'Reviewed by admin' }); await loadWorkforceTab('cancellations'); }
+                        catch (e: any) { alert(e?.message || 'Failed'); }
+                      }}>Approve</Button>
+                      <Button variant="outline" className="h-7 text-[10px] px-2" onClick={async () => {
+                        try { await adjustAdminCancellationV2(id, { reason: 'Penalty adjusted by admin' }); await loadWorkforceTab('cancellations'); }
+                        catch (e: any) { alert(e?.message || 'Failed'); }
+                      }}>Adjust</Button>
+                    </div>
+                  </div>
+                );
+              })}
+              <p className="text-xs font-bold text-slate-700 pt-2">Payroll Adjustments ({v2Adjustments.length})</p>
+              {v2Adjustments.map((a: any, i: number) => {
+                const id = String(a._id || a.id || i);
+                return (
+                  <div key={id} className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900 truncate">{a.coach?.name || a.coachId || id}</p>
+                      <p className="text-[11px] text-slate-600 truncate">{a.reason || a.status || 'PENDING'}</p>
+                    </div>
+                    <Button variant="primary" className="h-7 text-[10px] px-2" onClick={async () => {
+                      try { await reviewAdminPayrollAdjustmentV2(id, { decision: 'APPROVE', reason: 'Reviewed by admin' }); await loadWorkforceTab('cancellations'); }
+                      catch (e: any) { alert(e?.message || 'Failed'); }
+                    }}>Approve</Button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {v2DetailText && (
+            <div className="border-t border-slate-200 pt-3">
+              <div className="flex justify-between items-center mb-1">
+                <p className="text-xs font-bold text-slate-700">{v2DetailText.title}</p>
+                <button className="text-xs text-slate-500 hover:text-slate-800" onClick={() => setV2DetailText(null)}>Close</button>
+              </div>
+              <pre className="text-[11px] bg-slate-50 border border-slate-200 rounded-lg p-2.5 overflow-auto max-h-40 text-slate-700">
+                {JSON.stringify(v2DetailText.data, null, 2)}
+              </pre>
+            </div>
+          )}
+        </div>
+      </Modal>
     </div>
   );
 }

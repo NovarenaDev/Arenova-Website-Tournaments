@@ -581,6 +581,9 @@ export const post = <T = any>(url: string, body: any, opts?: RequestInit) =>
 export const put  = <T = any>(url: string, body: any, opts?: RequestInit) =>
   apiRequest<T>(url, { method: 'PUT', body: JSON.stringify(body), ...opts });
 
+export const patch = <T = any>(url: string, body: any, opts?: RequestInit) =>
+  apiRequest<T>(url, { method: 'PATCH', body: JSON.stringify(body), ...opts });
+
 export const del  = <T = any>(url: string, opts?: RequestInit) =>
   apiRequest<T>(url, { method: 'DELETE', ...opts });
 
