@@ -7,20 +7,23 @@ import {
 import {
   Card, CardHeader, CardTitle, CardContent, Badge, Avatar, Button,
   SearchBar, FilterPill, StatCard, Table, Thead, Tbody, Th, Td, Tr,
-  EmptyState, ConfirmDialog, Modal, Input, Pagination, usePagination, TableSkeleton
+  EmptyState, ConfirmDialog, Modal, Input, Pagination, usePagination, TableSkeleton, StructuredDataView
 } from '../../components/ui';
 import {
   getAdminCoaches, getAdminCoach, approveKyc, updateCoachPricing,
   rejectKyc, banCoach, deleteAdminCoach, uploadImage, updateAdminCoach,
   getMediaSignedUrl, withAdminDocToken, extractDataList,
   getAdminBaseChanges, reviewAdminBaseChange,
-  getCoachEmploymentV2, updateCoachEmploymentV2,
+  getCoachEmploymentV2, updateCoachEmploymentV2, getCoachAvailabilityV2,
   getAdminLeavesV2, getAdminLeaveAffectedWorkV2, reviewAdminLeaveV2,
   getAdminPayrollsV2, createAdminPayrollV2, calculateAdminPayrollV2,
   approveAdminPayrollV2, recordAdminPayrollPaymentV2, closeAdminPayrollV2,
   getAdminCancellationsV2, reviewAdminCancellationV2, adjustAdminCancellationV2,
   getAdminPayrollAdjustmentsV2, reviewAdminPayrollAdjustmentV2,
-  getAdminCoachingSessionsV2, cancelAdminSessionV2, getAdminSwapsV2
+  getAdminCoachingSessionsV2, cancelAdminSessionV2, getAdminSwapsV2,
+  getAdminHolidaysV2, createAdminHolidayV2, deleteAdminHolidayV2, disableAdminHolidayV2,
+  getAdminWorkPoliciesV2, updateAdminWorkPoliciesV2,
+  getAdminOvertimeV2, createAdminOvertimeV2, reviewAdminOvertimeV2
 } from '../../api';
 import { useAuth } from '../../contexts/AuthContext';
 import type { Coach } from '../../types';
@@ -477,7 +480,7 @@ function KycThumb({ url, publicId, label, isImage, variant = 'small' }: { url: s
 }
 
 export default function CoachesPage() {
-  const { can } = useAuth();
+  const { can, isSuperAdmin } = useAuth();
   const [coaches, setCoaches]         = useState<Coach[]>([]);
   const [applications, setApps]       = useState<any[]>([]);
   const [loading, setLoading]         = useState(true);
@@ -538,18 +541,26 @@ export default function CoachesPage() {
   const [avatarError, setAvatarError] = useState('');
 
   const [actionCoach, setActionCoach] = useState<any | null>(null);
-  const [workforceModal, setWorkforceModal] = useState<{ open: boolean; tab: 'leave' | 'payroll' | 'cancellations'; loading: boolean }>({ open: false, tab: 'leave', loading: false });
+  const [workforceModal, setWorkforceModal] = useState<{ open: boolean; tab: 'leave' | 'payroll' | 'cancellations' | 'holidays' | 'policies' | 'overtime'; loading: boolean }>({ open: false, tab: 'leave', loading: false });
   const [v2Leaves, setV2Leaves] = useState<any[]>([]);
   const [v2Payrolls, setV2Payrolls] = useState<any[]>([]);
   const [v2Cancellations, setV2Cancellations] = useState<any[]>([]);
   const [v2Adjustments, setV2Adjustments] = useState<any[]>([]);
+  const [v2Holidays, setV2Holidays] = useState<any[]>([]);
+  const [v2HolidayForm, setV2HolidayForm] = useState({ date: new Date().toISOString().slice(0, 10), name: '', reason: '' });
+  const [v2Policies, setV2Policies] = useState<Record<string, any> | null>(null);
+  const [v2PolicyDraft, setV2PolicyDraft] = useState('');
+  const [v2Overtime, setV2Overtime] = useState<any[]>([]);
+  const [v2OvertimeForm, setV2OvertimeForm] = useState({ coachId: '', hours: '2', reason: 'Extra coaching session' });
   const [v2PayrollForm, setV2PayrollForm] = useState({ coachId: '', month: new Date().toISOString().slice(0, 7), reason: 'Monthly payroll run' });
   const [v2DetailText, setV2DetailText] = useState<{ title: string; data: any } | null>(null);
-  const [empModal, setEmpModal] = useState<{ open: boolean; coach?: any; coachId: string; coachName: string; data: any; month: string; type: 'TEMPORARY' | 'PERMANENT'; salaryRupees: string; loading: boolean; saving: boolean }>({
-    open: false, coach: null, coachId: '', coachName: '', data: null, month: new Date().toISOString().slice(0, 7), type: 'TEMPORARY', salaryRupees: '', loading: false, saving: false
+  const [empModal, setEmpModal] = useState<{ open: boolean; coach?: any; coachId: string; coachName: string; data: any; availability?: any; month: string; type: 'TEMPORARY' | 'PERMANENT'; salaryRupees: string; loading: boolean; saving: boolean }>({
+    open: false, coach: null, coachId: '', coachName: '', data: null, availability: null, month: new Date().toISOString().slice(0, 7), type: 'TEMPORARY', salaryRupees: '', loading: false, saving: false
   });
+  const [leavePaidCategory, setLeavePaidCategory] = useState<'' | 'ADDITIONAL' | 'STATUTORY'>('');
+  const [leaveStatutoryRef, setLeaveStatutoryRef] = useState('');
 
-  const loadWorkforceTab = async (tab: 'leave' | 'payroll' | 'cancellations') => {
+  const loadWorkforceTab = async (tab: 'leave' | 'payroll' | 'cancellations' | 'holidays' | 'policies' | 'overtime') => {
     setWorkforceModal({ open: true, tab, loading: true });
     try {
       if (tab === 'leave') {
@@ -558,6 +569,17 @@ export default function CoachesPage() {
       } else if (tab === 'payroll') {
         const res = await getAdminPayrollsV2({ limit: 100 });
         setV2Payrolls(extractDataList(res));
+      } else if (tab === 'holidays') {
+        const res = await getAdminHolidaysV2({ limit: 100 });
+        setV2Holidays(extractDataList(res));
+      } else if (tab === 'policies') {
+        const res: any = await getAdminWorkPoliciesV2();
+        const data = res?.data ?? res ?? {};
+        setV2Policies(data);
+        setV2PolicyDraft(JSON.stringify(data, null, 2));
+      } else if (tab === 'overtime') {
+        const res = await getAdminOvertimeV2({ limit: 100 });
+        setV2Overtime(extractDataList(res));
       } else {
         const [cRes, aRes] = await Promise.allSettled([
           getAdminCancellationsV2({ limit: 100 }),
@@ -569,6 +591,9 @@ export default function CoachesPage() {
     } catch {
       if (tab === 'leave') setV2Leaves([]);
       else if (tab === 'payroll') setV2Payrolls([]);
+      else if (tab === 'holidays') setV2Holidays([]);
+      else if (tab === 'policies') { setV2Policies(null); setV2PolicyDraft('{}'); }
+      else if (tab === 'overtime') setV2Overtime([]);
       else { setV2Cancellations([]); setV2Adjustments([]); }
     } finally {
       setWorkforceModal(prev => ({ ...prev, loading: false }));
@@ -590,19 +615,23 @@ export default function CoachesPage() {
       saving: false
     });
     try {
-      const res: any = await getCoachEmploymentV2(coachId);
+      const [res, availRes]: any = await Promise.all([
+        getCoachEmploymentV2(coachId),
+        getCoachAvailabilityV2(coachId).catch(() => null),
+      ]);
       const raw = res?.data ?? res;
       const list = Array.isArray(raw) ? raw : Array.isArray(raw?.records) ? raw.records : (raw && typeof raw === 'object' && (raw.type || raw.month) ? [raw] : []);
       const latest = list[0];
       setEmpModal(prev => ({
         ...prev,
         data: list,
+        availability: availRes?.data ?? availRes ?? null,
         type: (latest?.type === 'PERMANENT' ? 'PERMANENT' : 'TEMPORARY'),
         salaryRupees: latest?.salaryPaise ? String(Math.round(latest.salaryPaise / 100)) : '',
         loading: false
       }));
     } catch {
-      setEmpModal(prev => ({ ...prev, data: [], loading: false }));
+      setEmpModal(prev => ({ ...prev, data: [], availability: null, loading: false }));
     }
   };
 
@@ -2445,19 +2474,25 @@ export default function CoachesPage() {
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Type</label>
                 <select
                   className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-800"
-                  value={empModal.type}
+                  value={isSuperAdmin ? empModal.type : 'TEMPORARY'}
                   onChange={e => setEmpModal(prev => ({ ...prev, type: e.target.value as 'TEMPORARY' | 'PERMANENT' }))}
+                  disabled={!isSuperAdmin}
                 >
                   <option value="TEMPORARY">TEMPORARY</option>
-                  <option value="PERMANENT">PERMANENT</option>
+                  {isSuperAdmin && <option value="PERMANENT">PERMANENT</option>}
                 </select>
               </div>
             </div>
-            {empModal.type === 'PERMANENT' && (
+            {isSuperAdmin && empModal.type === 'PERMANENT' && (
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Monthly Salary (₹)</label>
                 <Input type="number" value={empModal.salaryRupees} onChange={e => setEmpModal(prev => ({ ...prev, salaryRupees: e.target.value }))} placeholder="e.g. 25000" />
               </div>
+            )}
+            {!isSuperAdmin && Array.isArray(empModal.data) && empModal.data.some((item: any) => String(item.month || '') === empModal.month && String(item.type || '').toUpperCase() === 'PERMANENT') && (
+              <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                This month is already marked Permanent. Only a Super Admin can edit Permanent months or salary.
+              </p>
             )}
             {Array.isArray(empModal.data) && empModal.data.length > 0 ? (
               <div className="space-y-1.5 max-h-40 overflow-auto">
@@ -2489,7 +2524,11 @@ export default function CoachesPage() {
               </Button>
               <div className="flex gap-2">
                 <Button variant="outline" onClick={() => setEmpModal(prev => ({ ...prev, open: false }))} disabled={empModal.saving}>Cancel</Button>
-                <Button variant="primary" onClick={handleSaveEmployment} disabled={empModal.saving}>
+                <Button
+                  variant="primary"
+                  onClick={handleSaveEmployment}
+                  disabled={empModal.saving || (!isSuperAdmin && Array.isArray(empModal.data) && empModal.data.some((item: any) => String(item.month || '') === empModal.month && String(item.type || '').toUpperCase() === 'PERMANENT'))}
+                >
                   {empModal.saving ? 'Saving...' : 'Save Employment'}
                 </Button>
               </div>
@@ -2504,6 +2543,13 @@ export default function CoachesPage() {
             <FilterPill label="Leave Requests" active={workforceModal.tab === 'leave'} onClick={() => loadWorkforceTab('leave')} />
             <FilterPill label="Payroll Runs" active={workforceModal.tab === 'payroll'} onClick={() => loadWorkforceTab('payroll')} />
             <FilterPill label="Cancellations & Adjustments" active={workforceModal.tab === 'cancellations'} onClick={() => loadWorkforceTab('cancellations')} />
+            {isSuperAdmin && (
+              <>
+                <FilterPill label="Holidays" active={workforceModal.tab === 'holidays'} onClick={() => loadWorkforceTab('holidays')} />
+                <FilterPill label="Work Policies" active={workforceModal.tab === 'policies'} onClick={() => loadWorkforceTab('policies')} />
+                <FilterPill label="Overtime" active={workforceModal.tab === 'overtime'} onClick={() => loadWorkforceTab('overtime')} />
+              </>
+            )}
           </div>
 
           {workforceModal.loading ? (
@@ -2512,7 +2558,18 @@ export default function CoachesPage() {
             v2Leaves.length === 0 ? (
               <p className="text-xs text-slate-500 py-6 text-center">No leave requests found.</p>
             ) : (
-              <div className="space-y-2 max-h-96 overflow-auto">
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-2 gap-2">
+                  <select className="input-field h-8 text-xs py-1" value={leavePaidCategory} onChange={e => setLeavePaidCategory(e.target.value as any)}>
+                    <option value="">Paid Category (Optional)</option>
+                    <option value="ADDITIONAL">ADDITIONAL</option>
+                    <option value="STATUTORY">STATUTORY</option>
+                  </select>
+                  {leavePaidCategory === 'STATUTORY' && (
+                    <Input placeholder="Statutory Reference *" value={leaveStatutoryRef} onChange={e => setLeaveStatutoryRef(e.target.value)} />
+                  )}
+                </div>
+                <div className="space-y-2 max-h-80 overflow-auto">
                 {v2Leaves.map((l: any, i: number) => {
                   const id = String(l._id || l.id || i);
                   const st = String(l.status || 'PENDING').toUpperCase();
@@ -2529,11 +2586,20 @@ export default function CoachesPage() {
                             setV2DetailText({ title: `Affected Work (${id})`, data: r?.data ?? r });
                           } catch (e: any) { alert(e?.message || 'Failed'); }
                         }}>Affected</Button>
-                        {st === 'PENDING' && (
+                        {st === 'PENDING' && (isSuperAdmin || can('v4_leave_review')) && (
                           <>
                             <Button variant="primary" className="h-7 text-[10px] px-2" onClick={async () => {
-                              try { await reviewAdminLeaveV2(id, 'APPROVE', 'Approved by admin'); await loadWorkforceTab('leave'); }
-                              catch (e: any) { alert(e?.message || 'Failed'); }
+                              if (leavePaidCategory === 'STATUTORY' && !leaveStatutoryRef.trim()) {
+                                alert('Statutory reference is required when Paid Category is STATUTORY.');
+                                return;
+                              }
+                              try {
+                                await reviewAdminLeaveV2(id, 'APPROVE', 'Approved by admin', {
+                                  ...(leavePaidCategory ? { paidCategory: leavePaidCategory } : {}),
+                                  ...(leavePaidCategory === 'STATUTORY' ? { statutoryReference: leaveStatutoryRef.trim() } : {})
+                                });
+                                await loadWorkforceTab('leave');
+                              } catch (e: any) { alert(e?.message || 'Failed'); }
                             }}>Approve</Button>
                             <Button variant="danger" className="h-7 text-[10px] px-2" onClick={async () => {
                               try { await reviewAdminLeaveV2(id, 'REJECT', 'Rejected by admin'); await loadWorkforceTab('leave'); }
@@ -2545,6 +2611,7 @@ export default function CoachesPage() {
                     </div>
                   );
                 })}
+                </div>
               </div>
             )
           ) : workforceModal.tab === 'payroll' ? (
@@ -2563,37 +2630,49 @@ export default function CoachesPage() {
                   <p className="text-xs text-slate-500 py-6 text-center">No payroll runs found.</p>
                 ) : v2Payrolls.map((p: any, i: number) => {
                   const id = String(p._id || p.id || i);
+                  const pStatus = String(p.status || 'DRAFT').toUpperCase();
+                  const isClosed = pStatus === 'CLOSED';
                   return (
                     <div key={id} className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
                       <div className="min-w-0">
                         <p className="text-xs font-semibold text-slate-900 truncate">{p.coach?.name || p.coachId || id} · {p.month || ''}</p>
-                        <p className="text-[11px] text-slate-600">{p.status || 'DRAFT'} · ₹{((p.netPayPaise || p.amountPaise || 0) / 100).toFixed(2)}</p>
+                        <p className="text-[11px] text-slate-600">{pStatus} · ₹{(((p.netSalaryPaise ?? p.netPayPaise ?? p.amountPaise) || 0) / 100).toFixed(2)}</p>
                       </div>
-                      <div className="flex gap-1 flex-wrap flex-shrink-0">
-                        <Button variant="outline" className="h-7 text-[10px] px-2" onClick={async () => {
-                          try { await calculateAdminPayrollV2(id, 'Recalculated by admin'); await loadWorkforceTab('payroll'); }
-                          catch (e: any) { alert(e?.message || 'Failed'); }
-                        }}>Calculate</Button>
-                        <Button variant="primary" className="h-7 text-[10px] px-2" onClick={async () => {
-                          try { await approveAdminPayrollV2(id, typeof p.revision === 'number' ? p.revision : 1, 'Approved by admin'); await loadWorkforceTab('payroll'); }
-                          catch (e: any) { alert(e?.message || 'Failed'); }
-                        }}>Approve</Button>
-                        <Button variant="outline" className="h-7 text-[10px] px-2" onClick={async () => {
-                          try {
-                            await recordAdminPayrollPaymentV2(id, {
-                              paymentReference: `PAY-${Date.now()}`,
-                              amountPaise: p.netPayPaise || p.amountPaise || 0,
-                              paidAt: new Date().toISOString(),
-                              reason: 'Recorded by admin'
-                            });
-                            await loadWorkforceTab('payroll');
-                          } catch (e: any) { alert(e?.message || 'Failed'); }
-                        }}>Pay</Button>
-                        <Button variant="danger" className="h-7 text-[10px] px-2" onClick={async () => {
-                          try { await closeAdminPayrollV2(id, 'Closed by admin'); await loadWorkforceTab('payroll'); }
-                          catch (e: any) { alert(e?.message || 'Failed'); }
-                        }}>Close</Button>
-                      </div>
+                      {!isClosed && (
+                        <div className="flex gap-1 flex-wrap flex-shrink-0">
+                          {(isSuperAdmin || can('v4_payroll_prepare')) && (
+                            <Button variant="outline" className="h-7 text-[10px] px-2" onClick={async () => {
+                              try { await calculateAdminPayrollV2(id, 'Recalculated by admin'); await loadWorkforceTab('payroll'); }
+                              catch (e: any) { alert(e?.message || 'Failed'); }
+                            }}>Calculate</Button>
+                          )}
+                          {isSuperAdmin && pStatus !== 'APPROVED' && (
+                            <Button variant="primary" className="h-7 text-[10px] px-2" onClick={async () => {
+                              try { await approveAdminPayrollV2(id, typeof p.revision === 'number' ? p.revision : 1, 'Approved by admin'); await loadWorkforceTab('payroll'); }
+                              catch (e: any) { alert(e?.message || 'Failed'); }
+                            }}>Approve</Button>
+                          )}
+                          {(isSuperAdmin || can('v4_payroll_payment_record')) && pStatus === 'APPROVED' && (
+                            <Button variant="outline" className="h-7 text-[10px] px-2" onClick={async () => {
+                              try {
+                                await recordAdminPayrollPaymentV2(id, {
+                                  paymentReference: `PAY-${Date.now()}`,
+                                  amountPaise: p.netSalaryPaise ?? p.netPayPaise ?? p.amountPaise ?? 0,
+                                  paidAt: new Date().toISOString(),
+                                  reason: 'Recorded by admin'
+                                });
+                                await loadWorkforceTab('payroll');
+                              } catch (e: any) { alert(e?.message || 'Failed'); }
+                            }}>Pay</Button>
+                          )}
+                          {isSuperAdmin && (
+                            <Button variant="danger" className="h-7 text-[10px] px-2" onClick={async () => {
+                              try { await closeAdminPayrollV2(id, 'Closed by admin'); await loadWorkforceTab('payroll'); }
+                              catch (e: any) { alert(e?.message || 'Failed'); }
+                            }}>Close</Button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -2611,14 +2690,24 @@ export default function CoachesPage() {
                       <p className="text-[11px] text-slate-600 truncate">{c.reason || c.status || 'PENDING'}</p>
                     </div>
                     <div className="flex gap-1 flex-shrink-0">
-                      <Button variant="primary" className="h-7 text-[10px] px-2" onClick={async () => {
-                        try { await reviewAdminCancellationV2(id, { decision: 'APPROVE', reason: 'Reviewed by admin' }); await loadWorkforceTab('cancellations'); }
-                        catch (e: any) { alert(e?.message || 'Failed'); }
-                      }}>Approve</Button>
-                      <Button variant="outline" className="h-7 text-[10px] px-2" onClick={async () => {
-                        try { await adjustAdminCancellationV2(id, { reason: 'Penalty adjusted by admin' }); await loadWorkforceTab('cancellations'); }
-                        catch (e: any) { alert(e?.message || 'Failed'); }
-                      }}>Adjust</Button>
+                      {isSuperAdmin && (
+                        <>
+                          <Button variant="primary" className="h-7 text-[10px] px-2" onClick={async () => {
+                            try { await reviewAdminCancellationV2(id, { decision: 'JUSTIFIED', reason: 'Justified by admin' }); await loadWorkforceTab('cancellations'); }
+                            catch (e: any) { alert(e?.message || 'Failed'); }
+                          }}>Justified</Button>
+                          <Button variant="danger" className="h-7 text-[10px] px-2" onClick={async () => {
+                            try { await reviewAdminCancellationV2(id, { decision: 'UNJUSTIFIED', reason: 'Unjustified by admin' }); await loadWorkforceTab('cancellations'); }
+                            catch (e: any) { alert(e?.message || 'Failed'); }
+                          }}>Unjustified</Button>
+                        </>
+                      )}
+                      {(isSuperAdmin || can('v4_payroll_prepare')) && (
+                        <Button variant="outline" className="h-7 text-[10px] px-2" onClick={async () => {
+                          try { await adjustAdminCancellationV2(id, { reason: 'Penalty adjusted by admin' }); await loadWorkforceTab('cancellations'); }
+                          catch (e: any) { alert(e?.message || 'Failed'); }
+                        }}>Adjust</Button>
+                      )}
                     </div>
                   </div>
                 );
@@ -2642,15 +2731,133 @@ export default function CoachesPage() {
             </div>
           )}
 
+          {workforceModal.tab === 'holidays' && !workforceModal.loading && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-3 gap-2">
+                <Input type="date" value={v2HolidayForm.date} onChange={e => setV2HolidayForm(prev => ({ ...prev, date: e.target.value }))} />
+                <Input placeholder="Holiday name" value={v2HolidayForm.name} onChange={e => setV2HolidayForm(prev => ({ ...prev, name: e.target.value }))} />
+                <Button variant="primary" className="h-9 text-xs" onClick={async () => {
+                  if (!v2HolidayForm.name.trim()) { alert('Enter holiday name'); return; }
+                  try {
+                    await createAdminHolidayV2({ date: v2HolidayForm.date, name: v2HolidayForm.name.trim(), reason: v2HolidayForm.reason.trim() || undefined });
+                    setV2HolidayForm(prev => ({ ...prev, name: '', reason: '' }));
+                    await loadWorkforceTab('holidays');
+                  } catch (e: any) { alert(e?.message || 'Failed to add holiday'); }
+                }}>Add Holiday</Button>
+              </div>
+              <div className="space-y-2 max-h-72 overflow-auto">
+                {v2Holidays.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-6 text-center">No holidays configured.</p>
+                ) : v2Holidays.map((h: any, i: number) => {
+                  const id = String(h._id || h.id || i);
+                  return (
+                    <div key={id} className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-semibold text-slate-900">{h.name || 'Holiday'}</p>
+                        <p className="text-[11px] text-slate-500">{h.date ? String(h.date).slice(0, 10) : ''}</p>
+                      </div>
+                      <div className="flex gap-1.5 flex-shrink-0">
+                        <Button variant="outline" className="h-7 text-[10px] px-2" onClick={async () => {
+                          try { await disableAdminHolidayV2(id, 'Disabled by admin'); await loadWorkforceTab('holidays'); }
+                          catch (e: any) { alert(e?.message || 'Failed'); }
+                        }}>Disable</Button>
+                        <Button variant="danger" className="h-7 text-[10px] px-2" onClick={async () => {
+                          try { await deleteAdminHolidayV2(id); await loadWorkforceTab('holidays'); }
+                          catch (e: any) { alert(e?.message || 'Failed'); }
+                        }}>Remove</Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {workforceModal.tab === 'policies' && !workforceModal.loading && (
+            <div className="space-y-3">
+              {v2Policies && (
+                <div className="grid grid-cols-2 gap-2">
+                  {Object.entries(v2Policies).filter(([k, v]) => k !== 'phone' && k !== 'phoneNumber' && (typeof v === 'number' || typeof v === 'boolean' || (typeof v === 'string' && v.trim() !== ''))).map(([k, v]) => (
+                    <div key={k} className="p-2.5 rounded-xl border border-slate-200 bg-slate-50">
+                      <p className="text-[10px] uppercase text-slate-500 truncate">{k.replace(/([A-Z])/g, ' $1').trim()}</p>
+                      <p className="text-xs font-bold text-slate-900 mt-0.5">{String(v)}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Update Policy Configuration</label>
+                <textarea
+                  className="w-full rounded-lg border border-slate-200 p-2.5 text-xs font-mono text-slate-800"
+                  rows={5}
+                  value={v2PolicyDraft}
+                  onChange={e => setV2PolicyDraft(e.target.value)}
+                />
+              </div>
+              <div className="flex justify-end">
+                <Button variant="primary" className="h-8 text-xs" onClick={async () => {
+                  try {
+                    const parsed = JSON.parse(v2PolicyDraft || '{}');
+                    await updateAdminWorkPoliciesV2(parsed);
+                    await loadWorkforceTab('policies');
+                  } catch (e: any) { alert(e?.message || 'Invalid JSON or update failed'); }
+                }}>Save Work Policies</Button>
+              </div>
+            </div>
+          )}
+
+          {workforceModal.tab === 'overtime' && !workforceModal.loading && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-3 gap-2">
+                <Input placeholder="Coach ID" value={v2OvertimeForm.coachId} onChange={e => setV2OvertimeForm(prev => ({ ...prev, coachId: e.target.value }))} />
+                <Input type="number" placeholder="Hours" value={v2OvertimeForm.hours} onChange={e => setV2OvertimeForm(prev => ({ ...prev, hours: e.target.value }))} />
+                <Button variant="primary" className="h-9 text-xs" onClick={async () => {
+                  if (!v2OvertimeForm.coachId.trim()) { alert('Enter Coach ID'); return; }
+                  try {
+                    await createAdminOvertimeV2({ coachId: v2OvertimeForm.coachId.trim(), hours: Number(v2OvertimeForm.hours || 1), reason: v2OvertimeForm.reason });
+                    setV2OvertimeForm(prev => ({ ...prev, coachId: '' }));
+                    await loadWorkforceTab('overtime');
+                  } catch (e: any) { alert(e?.message || 'Failed to record overtime'); }
+                }}>Add Overtime</Button>
+              </div>
+              <div className="space-y-2 max-h-72 overflow-auto">
+                {v2Overtime.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-6 text-center">No overtime records found.</p>
+                ) : v2Overtime.map((o: any, i: number) => {
+                const id = String(o._id || o.id || i);
+                const st = String(o.status || 'PENDING').toUpperCase();
+                return (
+                  <div key={id} className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900 truncate">{o.coach?.name || o.coachName || o.coachId || id}</p>
+                      <p className="text-[11px] text-slate-600">{o.hours ?? o.minutes ?? ''} · {st}</p>
+                    </div>
+                    {st === 'PENDING' && (
+                      <div className="flex gap-1.5 flex-shrink-0">
+                        <Button variant="primary" className="h-7 text-[10px] px-2" onClick={async () => {
+                          try { await reviewAdminOvertimeV2(id, { decision: 'APPROVE', reason: 'Approved by admin' }); await loadWorkforceTab('overtime'); }
+                          catch (e: any) { alert(e?.message || 'Failed'); }
+                        }}>Approve</Button>
+                        <Button variant="danger" className="h-7 text-[10px] px-2" onClick={async () => {
+                          try { await reviewAdminOvertimeV2(id, { decision: 'REJECT', reason: 'Rejected by admin' }); await loadWorkforceTab('overtime'); }
+                          catch (e: any) { alert(e?.message || 'Failed'); }
+                        }}>Reject</Button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+              </div>
+            </div>
+          )}
+
           {v2DetailText && (
             <div className="border-t border-slate-200 pt-3">
               <div className="flex justify-between items-center mb-1">
                 <p className="text-xs font-bold text-slate-700">{v2DetailText.title}</p>
                 <button className="text-xs text-slate-500 hover:text-slate-800" onClick={() => setV2DetailText(null)}>Close</button>
               </div>
-              <pre className="text-[11px] bg-slate-50 border border-slate-200 rounded-lg p-2.5 overflow-auto max-h-40 text-slate-700">
-                {JSON.stringify(v2DetailText.data, null, 2)}
-              </pre>
+              <StructuredDataView data={v2DetailText.data} />
             </div>
           )}
         </div>

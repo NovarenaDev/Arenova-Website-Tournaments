@@ -3,8 +3,9 @@ import { MapPin, Building2, Star, Plus, CheckCircle, Pencil, Trash2, Eye, Calend
 import { Card, CardHeader, CardTitle, CardContent, Badge, Button, SearchBar, FilterPill, StatCard, Table, Thead, Tbody, Th, Td, Tr, EmptyState, Modal, ConfirmDialog, Input, Textarea, DetailRow, Pagination, usePagination, TableSkeleton } from '../../components/ui';
 import {
   getAdminVenues, getVenues, getVenue, createVenue, updateVenue, deleteVenue, uploadImage, extractDataList,
-  updateVenueV2, createVenueScheduleV2, getVenueOccurrencesV2, updateSchedulePricingV2,
-  getVenueEligibleCoachesV2, assignOccurrenceCoachV2
+  getVenueV2, updateVenueV2, getVenueSchedulesV2, createVenueScheduleV2, updateVenueScheduleV2,
+  getVenueOccurrencesV2, updateSchedulePricingV2, getVenueEligibleCoachesV2, assignOccurrenceCoachV2,
+  getVenueLegacyMappingsV2, updateVenueLegacyMappingsV2, deleteCoachingSessionV2
 } from '../../api';
 import { useAuth } from '../../contexts/AuthContext';
 
@@ -142,7 +143,9 @@ function VenueV2Modal({
   onClose: () => void;
   onUpdated: () => void;
 }) {
-  const [tab, setTab] = useState<'verify' | 'schedule' | 'occurrences'>('verify');
+  const { isSuperAdmin } = useAuth();
+  const [tab, setTab] = useState<'verify' | 'schedule' | 'occurrences' | 'legacy'>('verify');
+  const [legacyMappingsJson, setLegacyMappingsJson] = useState('{}');
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -169,6 +172,8 @@ function VenueV2Modal({
   const [occTo, setOccTo] = useState(() => new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0]);
   const [occurrences, setOccurrences] = useState<any[]>([]);
   const [occLoading, setOccLoading] = useState(false);
+  const [schedules, setSchedules] = useState<any[]>([]);
+  const [schedLoading, setSchedLoading] = useState(false);
   const [eligibleByOcc, setEligibleByOcc] = useState<Record<string, any[]>>({});
   const [selectedCoachByOcc, setSelectedCoachByOcc] = useState<Record<string, string>>({});
   const [priceInputs, setPriceInputs] = useState<Record<string, string>>({});
@@ -186,13 +191,44 @@ function VenueV2Modal({
     setEnabled(venue.enabled ?? true);
     setVerified(venue.verified ?? true);
     setSchedSport(venue.sports?.[0] || 'Badminton');
+    const vid = venue._id || venue.id;
+    if (vid) {
+      getVenueV2(vid).then((res: any) => {
+        const d = res?.data || res;
+        if (!d || typeof d !== 'object') return;
+        if (d.type) setVType(d.type);
+        if (d.lat !== undefined) setLat(String(d.lat));
+        if (d.lng !== undefined) setLng(String(d.lng));
+        if (d.timeZone) setTimeZone(d.timeZone);
+        if (d.coaching?.defaultPricePaise) setDefaultPriceRupees(String(Math.round(d.coaching.defaultPricePaise / 100)));
+        if (Array.isArray(d.hours) && d.hours[0]) {
+          if (d.hours[0].open) setOpenTime(d.hours[0].open);
+          if (d.hours[0].close) setCloseTime(d.hours[0].close);
+        }
+        if (d.enabled !== undefined) setEnabled(Boolean(d.enabled));
+        if (d.verified !== undefined) setVerified(Boolean(d.verified));
+      }).catch(() => {});
+    }
   }, [venue, open]);
+
+  const loadSchedules = useCallback(async () => {
+    if (!venueId) return;
+    setSchedLoading(true);
+    try {
+      const res = await getVenueSchedulesV2(venueId);
+      setSchedules(extractDataList<any>(res));
+    } catch {
+      setSchedules([]);
+    } finally {
+      setSchedLoading(false);
+    }
+  }, [venueId]);
 
   const loadOccurrences = useCallback(async () => {
     if (!venueId) return;
     setOccLoading(true);
     try {
-      const res = await getVenueOccurrencesV2(venueId, { from: occFrom, to: occTo });
+      const res = await getVenueOccurrencesV2(venueId, { from: occFrom, to: occTo, checkConflicts: 'true' });
       setOccurrences(extractDataList<any>(res));
     } catch (err: any) {
       setMsg({ type: 'err', text: err?.message || 'Failed to load occurrences' });
@@ -203,7 +239,13 @@ function VenueV2Modal({
 
   useEffect(() => {
     if (open && tab === 'occurrences') loadOccurrences();
-  }, [open, tab, loadOccurrences]);
+    if (open && tab === 'schedule') loadSchedules();
+    if (open && tab === 'legacy' && venueId) {
+      getVenueLegacyMappingsV2(venueId)
+        .then((res: any) => setLegacyMappingsJson(JSON.stringify(res?.data ?? res ?? {}, null, 2)))
+        .catch(() => {});
+    }
+  }, [open, tab, venueId, loadOccurrences, loadSchedules]);
 
   if (!venue) return null;
 
@@ -314,6 +356,9 @@ function VenueV2Modal({
           <FilterPill label="Verify & Config" active={tab === 'verify'} onClick={() => setTab('verify')} />
           <FilterPill label="Recurring Schedule" active={tab === 'schedule'} onClick={() => setTab('schedule')} />
           <FilterPill label="Occurrences & Coaches" active={tab === 'occurrences'} onClick={() => setTab('occurrences')} />
+          {isSuperAdmin && (
+            <FilterPill label="Legacy Mappings" active={tab === 'legacy'} onClick={() => setTab('legacy')} />
+          )}
         </div>
 
         {msg && (
@@ -321,6 +366,33 @@ function VenueV2Modal({
             ? 'rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800'
             : 'rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700'}>
             {msg.text}
+          </div>
+        )}
+
+        {tab === 'legacy' && isSuperAdmin && (
+          <div className="space-y-3">
+            <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600">Legacy Venue Mappings (JSON)</label>
+            <textarea
+              className="w-full rounded-xl border border-slate-200 p-3 text-xs font-mono text-slate-800"
+              rows={5}
+              value={legacyMappingsJson}
+              onChange={e => setLegacyMappingsJson(e.target.value)}
+            />
+            <div className="flex justify-end">
+              <Button variant="primary" disabled={saving} onClick={async () => {
+                setMsg(null);
+                setSaving(true);
+                try {
+                  const parsed = JSON.parse(legacyMappingsJson || '{}');
+                  await updateVenueLegacyMappingsV2(venueId, parsed);
+                  setMsg({ type: 'ok', text: 'Legacy mappings updated.' });
+                } catch (err: any) {
+                  setMsg({ type: 'err', text: err?.message || 'Legacy mappings update failed' });
+                } finally {
+                  setSaving(false);
+                }
+              }}>Save Legacy Mappings</Button>
+            </div>
           </div>
         )}
 
@@ -399,9 +471,52 @@ function VenueV2Modal({
               </div>
             </div>
             <div className="flex justify-end pt-2">
-              <Button variant="primary" disabled={saving || daysOfWeek.length === 0} onClick={handleScheduleCreate}>
+              <Button variant="primary" disabled={saving || daysOfWeek.length === 0} onClick={async () => { await handleScheduleCreate(); await loadSchedules(); }}>
                 {saving ? 'Creating...' : 'Create Recurring Schedule'}
               </Button>
+            </div>
+
+            <div className="border-t border-slate-200 pt-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-bold text-slate-700">Existing Schedules ({schedules.length})</p>
+                <Button variant="outline" className="h-7 text-[11px]" onClick={loadSchedules}>Refresh</Button>
+              </div>
+              {schedLoading ? (
+                <p className="text-xs text-slate-500 py-3 text-center">Loading schedules...</p>
+              ) : schedules.length === 0 ? (
+                <p className="text-xs text-slate-400 py-2">No recurring schedules configured yet.</p>
+              ) : (
+                <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                  {schedules.map((s: any, idx: number) => {
+                    const sid = String(s._id || s.id || idx);
+                    const isActive = s.active !== false && String(s.status || 'ACTIVE').toUpperCase() !== 'PAUSED' && String(s.status || '').toUpperCase() !== 'CANCELLED';
+                    return (
+                      <div key={sid} className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs">
+                        <div className="min-w-0">
+                          <p className="font-semibold text-slate-900 truncate">{s.sport || 'Sport'} · {(s.daysOfWeek || []).join(', ')} ({s.startTime || ''}–{s.endTime || ''})</p>
+                          <p className="text-[11px] text-slate-500">{s.startDate?.slice(0, 10) || ''} → {s.endDate?.slice(0, 10) || ''}</p>
+                        </div>
+                        <div className="flex items-center gap-1.5 flex-shrink-0">
+                          <Badge className={isActive ? 'badge-green' : 'badge-amber'}>{s.status || (isActive ? 'ACTIVE' : 'PAUSED')}</Badge>
+                          <Button variant="outline" className="h-7 text-[10px] px-2" onClick={async () => {
+                            try {
+                              await updateVenueScheduleV2(venueId, sid, {
+                                active: !isActive,
+                                status: isActive ? 'PAUSED' : 'ACTIVE',
+                                expectedRevision: Number(s.revision ?? s.expectedRevision ?? 1)
+                              });
+                              await loadSchedules();
+                            } catch (e: any) {
+                              if (e?.status === 409) await loadSchedules();
+                              setMsg({ type: 'err', text: e?.message || 'Failed to update schedule' });
+                            }
+                          }}>{isActive ? 'Pause' : 'Resume'}</Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -434,6 +549,16 @@ function VenueV2Modal({
                           <span className="text-emerald-700 font-bold">
                             ₹{occ.pricePaise ? Math.round(occ.pricePaise / 100) : (occ.priceInr ?? '—')}
                           </span>
+                          {(occ.sessionId || occ.coachingSessionId) && isSuperAdmin && (
+                            <Button variant="danger" className="h-6 text-[10px] px-2" onClick={async () => {
+                              try {
+                                await deleteCoachingSessionV2(String(occ.sessionId || occ.coachingSessionId));
+                                await loadOccurrences();
+                              } catch (e: any) {
+                                setMsg({ type: 'err', text: e?.message || 'Failed to delete session' });
+                              }
+                            }}>Remove Session</Button>
+                          )}
                         </div>
                         <Badge className={assignedName ? 'badge-green' : 'badge-amber'}>
                           {assignedName ? `Coach: ${assignedName}` : 'Unassigned'}

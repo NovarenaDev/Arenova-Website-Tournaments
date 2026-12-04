@@ -175,10 +175,16 @@ export const createVenue     = (data: any) => post('/admin/venues', data);
 export const updateVenue     = (id: string, data: any) => put(`/admin/venues/${id}`, data);
 export const deleteVenue     = (id: string) => del(`/admin/venues/${id}`);
 
+export const getVenueV2 = (id: string) =>
+  get(`/admin/v2/venues/${id}`);
 export const updateVenueV2 = (id: string, data: any) =>
   put(`/admin/v2/venues/${id}`, data);
+export const getVenueSchedulesV2 = (id: string) =>
+  get(`/admin/v2/venues/${id}/schedules`);
 export const createVenueScheduleV2 = (id: string, data: any) =>
   post(`/admin/v2/venues/${id}/schedules`, data);
+export const updateVenueScheduleV2 = (venueId: string, scheduleId: string, data: any) =>
+  patch(`/admin/v2/venues/${venueId}/schedules/${scheduleId}`, data);
 export const getVenueOccurrencesV2 = (id: string, params: Record<string, any> = {}) => {
   const q = new URLSearchParams(params).toString();
   return get(`/admin/v2/venues/${id}/occurrences${q ? '?' + q : ''}`);
@@ -468,12 +474,27 @@ export const getAdminRefunds = (params: Record<string, any> = {}) => {
   return get(`/admin/refunds${queryString}`);
 };
 
-export const approveRefund = (id: string, data: any = {}) => {
-  return put(`/admin/refunds/${id}/approve`, data);
+export const getAdminRefundDetail = (id: string) => get(`/admin/refunds/${id}`);
+
+export const createAdminRefund = (data: { sourceType: 'SESSION' | 'TOURNAMENT' | 'SUBSCRIPTION'; sourceId: string; reason: string }) =>
+  post('/admin/refunds', data);
+
+export const getAdminRefundOperations = (params: Record<string, any> = {}) => {
+  const q = new URLSearchParams(params).toString();
+  return get(`/admin/refunds/operations${q ? '?' + q : ''}`);
+};
+
+export const retryAdminRefundJob = (jobId: string) =>
+  post(`/admin/refunds/jobs/${jobId}/retry`, {});
+
+export const getWalletSettings = () => get('/admin/settings/wallet');
+
+export const approveRefund = (id: string, data: { reason?: string; policyReference?: string } = {}) => {
+  return post(`/admin/refunds/${id}/approve`, data);
 };
 
 export const rejectRefund = (id: string, reason?: string) => {
-  return put(`/admin/refunds/${id}/reject`, { reason });
+  return post(`/admin/refunds/${id}/reject`, { reason });
 };
 
 export const reconcileRefund = (id: string, data: any = {}) => {
@@ -587,8 +608,12 @@ export const getAdminLeavesV2 = (params: Record<string, any> = {}) => {
 };
 export const getAdminLeaveAffectedWorkV2 = (id: string) =>
   get(`/admin/v2/leave/${id}/affected-work`);
-export const reviewAdminLeaveV2 = (id: string, decision: 'APPROVE' | 'REJECT', reason: string) =>
-  patch(`/admin/v2/leave/${id}`, { decision, reason });
+export const reviewAdminLeaveV2 = (
+  id: string,
+  decision: 'APPROVE' | 'REJECT',
+  reason: string,
+  extra: { paidCategory?: 'ADDITIONAL' | 'STATUTORY'; statutoryReference?: string } = {}
+) => patch(`/admin/v2/leave/${id}`, { decision, reason, ...extra });
 
 export const getAdminPayrollsV2 = (params: Record<string, any> = {}) => {
   const q = new URLSearchParams(params).toString();
@@ -622,4 +647,69 @@ export const reviewAdminPayrollAdjustmentV2 = (id: string, data: { decision: str
 
 export const getAdminOperationsSummaryV2 = () => get('/admin/v2/operations/summary');
 export const getAdminCutoverPreflightV2 = () => get('/admin/v2/subscriptions/cutover-preflight');
+
+export const getAdminHolidaysV2 = (params: Record<string, any> = {}) => {
+  const q = new URLSearchParams(params).toString();
+  return get(`/admin/v2/holidays${q ? '?' + q : ''}`);
+};
+export const createAdminHolidayV2 = (data: { date: string; name: string; reason?: string }) =>
+  post('/admin/v2/holidays', data);
+export const deleteAdminHolidayV2 = (id: string) =>
+  del(`/admin/v2/holidays/${id}`);
+
+export const getAdminWorkPoliciesV2 = () => get('/admin/v2/work-policies');
+export const updateAdminWorkPoliciesV2 = (data: Record<string, any>) =>
+  post('/admin/v2/work-policies', data);
+
+export const getAdminOvertimeV2 = (params: Record<string, any> = {}) => {
+  const q = new URLSearchParams(params).toString();
+  return get(`/admin/v2/overtime${q ? '?' + q : ''}`);
+};
+export const reviewAdminOvertimeV2 = (id: string, data: { decision: 'APPROVE' | 'REJECT'; reason: string }) =>
+  post(`/admin/v2/overtime/${id}/review`, data);
+
+export const getAdminBookingsV2 = (params: Record<string, any> = {}) => {
+  const q = new URLSearchParams(params).toString();
+  return get(`/admin/v2/bookings${q ? '?' + q : ''}`);
+};
+export const getAdminBookingDetailV2 = (bookingId: string) =>
+  get(`/admin/v2/bookings/${bookingId}`);
+
+export const verifySessionAttendanceV2 = (id: string, data: Record<string, any> = {}) =>
+  post(`/admin/v2/sessions/${id}/attendance/verify`, data);
+export const verifySessionCompleteV2 = (id: string, data: Record<string, any> = {}) =>
+  post(`/admin/v2/sessions/${id}/complete/verify`, data);
+
+export const getAdminEarningsV2 = (params: Record<string, any> = {}) => {
+  const q = new URLSearchParams(params).toString();
+  return get(`/admin/v2/earnings${q ? '?' + q : ''}`);
+};
+export const getSessionSettlementV2 = (id: string) =>
+  get(`/admin/v2/sessions/${id}/settlement`);
+export const releaseSessionSettlementV2 = (id: string, data: { reason?: string } = {}) =>
+  post(`/admin/v2/sessions/${id}/settlement/release`, data);
+
+export const getAdminPermissionsCatalog = () => get('/admin/admins/permissions');
+export const updateAdminAccess = (id: string, data: { role: string; permissions: string[] | null }) =>
+  put(`/admin/admins/${id}/access`, data);
+export const getVenueLegacyMappingsV2 = (id: string) =>
+  get(`/admin/v2/venues/${id}/legacy-mappings`);
+export const updateVenueLegacyMappingsV2 = (id: string, data: Record<string, any>) =>
+  put(`/admin/v2/venues/${id}/legacy-mappings`, data);
+export const deleteCoachingSessionV2 = (id: string) =>
+  del(`/admin/v2/coaching-sessions/${id}`);
+export const getCoachAvailabilityV2 = (id: string) =>
+  get(`/admin/v2/coaches/${id}/availability`);
+export const getSessionAttendanceV2 = (id: string) =>
+  get(`/admin/v2/sessions/${id}/attendance`);
+export const triggerSessionSettlementV2 = (id: string, data: Record<string, any> = {}) =>
+  post(`/admin/v2/sessions/${id}/settlement`, data);
+export const disableAdminHolidayV2 = (id: string, reason?: string) =>
+  post(`/admin/v2/holidays/${id}/disable`, { reason });
+export const createAdminOvertimeV2 = (data: Record<string, any>) =>
+  post('/admin/v2/overtime', data);
+export const recheckAdminSwapV2 = (id: string) =>
+  post(`/admin/v2/swaps/${id}/recheck`, {});
+export const fundAdminEarningV2 = (id: string, data: Record<string, any> = {}) =>
+  post(`/admin/v2/earnings/${id}/fund`, data);
 

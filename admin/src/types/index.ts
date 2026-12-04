@@ -10,26 +10,38 @@ export type AdminRole =
 
 export type Permission =
   | 'dashboard'
-  | 'customers'     | 'customers_write'
-  | 'coaches'       | 'coaches_write'
+  | 'customers'     | 'customers_write' | 'customers_delete'
+  | 'coaches'       | 'coaches_write'   | 'private_kyc' | 'coach_kyc_review' | 'coach_suspend' | 'coach_delete'
   | 'bookings'      | 'bookings_write'
+  | 'disputes'
   | 'payments'      | 'payments_write'
   | 'withdrawals'   | 'withdrawals_write'
   | 'ratings'       | 'ratings_write'
   | 'sports'        | 'sports_write'
+  | 'tournaments'   | 'tournaments_write'
   | 'banners'       | 'banners_write'
   | 'notifications' | 'notifications_write'
-  | 'admins'        | 'admins_write';
+  | 'admins'        | 'admins_write'
+  | 'v4_operations_read'
+  | 'v4_base_read' | 'v4_base_review'
+  | 'v4_employment_read' | 'v4_employment_temporary_write'
+  | 'v4_leave_read' | 'v4_leave_review'
+  | 'v4_venues_read' | 'v4_venues_write'
+  | 'v4_calendar_read' | 'v4_schedules_write' | 'v4_pricing_write' | 'v4_assignments_write'
+  | 'v4_bookings_read' | 'v4_sessions_read' | 'v4_swaps_read' | 'v4_cancellations_read' | 'v4_replacements_write'
+  | 'v4_attendance_read' | 'v4_no_shows_read' | 'v4_disputes_read'
+  | 'v4_checkout_read' | 'v4_refunds_read' | 'v4_earnings_read'
+  | 'v4_payroll_read' | 'v4_payroll_prepare' | 'v4_payroll_payment_record';
 
 export const ROLE_PERMISSIONS: Record<AdminRole, Permission[]> = {
-  super_admin:      ['dashboard','customers','customers_write','coaches','coaches_write','bookings','bookings_write','payments','payments_write','withdrawals','withdrawals_write','ratings','ratings_write','sports','sports_write','banners','banners_write','notifications','notifications_write','admins','admins_write'],
-  admin:            ['dashboard','customers','customers_write','coaches','coaches_write','bookings','bookings_write','payments','payments_write','withdrawals','withdrawals_write','ratings','ratings_write','sports','sports_write','banners','banners_write','notifications','notifications_write'],
+  super_admin:      ['dashboard','customers','customers_write','coaches','coaches_write','bookings','bookings_write','disputes','payments','payments_write','withdrawals','withdrawals_write','ratings','ratings_write','sports','sports_write','tournaments','tournaments_write','banners','banners_write','notifications','notifications_write','admins','admins_write'],
+  admin:            ['dashboard','customers','customers_write','coaches','coaches_write','bookings','bookings_write','disputes','payments','payments_write','withdrawals','withdrawals_write','ratings','ratings_write','sports','sports_write','tournaments','tournaments_write','banners','banners_write','notifications','notifications_write'],
   customer_manager: ['dashboard','customers','customers_write'],
   coach_manager:    ['dashboard','coaches','coaches_write'],
-  payment_manager:  ['dashboard','payments','payments_write','bookings'],
+  payment_manager:  ['dashboard','payments','payments_write','disputes','bookings'],
   booking_manager:  ['dashboard','bookings','bookings_write','customers','coaches'],
-  content_manager:  ['dashboard','sports','sports_write','ratings','ratings_write'],
-  viewer:           ['dashboard','customers','coaches','bookings','payments','ratings','sports'],
+  content_manager:  ['dashboard','sports','sports_write','tournaments','tournaments_write','ratings','ratings_write'],
+  viewer:           ['dashboard','customers','coaches','bookings','payments','ratings','sports','tournaments'],
 };
 
 export const ROLE_LABELS: Record<AdminRole, string> = {

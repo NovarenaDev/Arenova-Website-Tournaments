@@ -3,6 +3,7 @@ import { TrendingUp, Users, UserCheck, CalendarDays, Wallet, Star, Medal, CheckC
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
 import { StatCard, Card, CardHeader, CardTitle, CardContent, ProgressBar, Badge, Button, Avatar, DashboardSkeleton } from '../../components/ui';
 import { getDashboard, getAdminReviews, getAdminWithdrawals, getAdminBookings, getEnquiryStats, extractDataList, getAdminOperationsSummaryV2, getAdminCutoverPreflightV2 } from '../../api';
+import { useAuth } from '../../contexts/AuthContext';
 
 const statusMap: Record<string, string> = {
   confirmed: 'badge-green',
@@ -37,6 +38,7 @@ interface DashboardStats {
 }
 
 export default function DashboardPage() {
+  const { isSuperAdmin, can } = useAuth();
   const [stats, setStats]   = useState<DashboardStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [reviewCount, setReviewCount] = useState(0);
@@ -96,14 +98,18 @@ export default function DashboardPage() {
       })
       .catch(() => {});
 
-    getAdminOperationsSummaryV2()
-      .then((res: any) => setOpsSummary(res?.data || res || null))
-      .catch(() => {});
+    if (isSuperAdmin || can('v4_operations_read') || can('dashboard')) {
+      getAdminOperationsSummaryV2()
+        .then((res: any) => setOpsSummary(res?.data || res || null))
+        .catch(() => {});
+    }
 
-    getAdminCutoverPreflightV2()
-      .then((res: any) => setCutoverPreflight(res?.data || res || null))
-      .catch(() => {});
-  }, []);
+    if (isSuperAdmin) {
+      getAdminCutoverPreflightV2()
+        .then((res: any) => setCutoverPreflight(res?.data || res || null))
+        .catch(() => {});
+    }
+  }, [isSuperAdmin, can]);
 
   const totalBookings  = stats?.totalBookings  ?? bookings.length ?? 0;
   const totalCustomers = stats?.totalCustomers ?? 0;

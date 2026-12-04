@@ -15,36 +15,40 @@ interface NavItem {
   label: string;
   icon: React.ElementType;
   permission?: string;
+  permissions?: string[];
   superAdminOnly?: boolean;
   group?: string;
 }
 
 const NAV: NavItem[] = [
-  { href:'/dashboard',    label:'Dashboard',      icon:LayoutDashboard, permission:'dashboard' },
+  { href:'/dashboard',    label:'Dashboard',      icon:LayoutDashboard, permissions:['dashboard', 'v4_operations_read'] },
   { href:'/customers',    label:'Customers',      icon:Users,           permission:'customers',  group:'Users' },
-  { href:'/coaches',      label:'Coaches',        icon:UserCheck,       permission:'coaches',    group:'Users' },
-  { href:'/bookings',     label:'Bookings',       icon:CalendarDays,    permission:'bookings',   group:'Activity' },
+  { href:'/coaches',      label:'Coaches',        icon:UserCheck,       permissions:['coaches', 'v4_base_read', 'v4_employment_read', 'v4_leave_read', 'v4_payroll_read'], group:'Users' },
+  { href:'/bookings',     label:'Bookings',       icon:CalendarDays,    permissions:['bookings', 'v4_bookings_read', 'v4_sessions_read', 'v4_calendar_read', 'v4_attendance_read', 'v4_no_shows_read'], group:'Activity' },
   { href:'/payments',     label:'Payments',       icon:TrendingUp,      permission:'payments',   group:'Activity' },
-  { href:'/settlements',  label:'Settlements',    icon:Scale,           permission:'payments',   group:'Activity' },
+  { href:'/settlements',  label:'Settlements',    icon:Scale,           permissions:['payments', 'withdrawals', 'disputes', 'v4_swaps_read', 'v4_disputes_read', 'v4_refunds_read', 'v4_checkout_read', 'v4_earnings_read'], group:'Activity' },
   { href:'/ratings',      label:'Ratings',        icon:Star,            permission:'ratings',    group:'Activity' },
   { href:'/audit-logs',   label:'Audit Logs',     icon:History,         superAdminOnly:true,     group:'Activity' },
-  { href:'/tournaments',  label:'Tournaments',    icon:Medal,           permission:'sports',     group:'Content' },
+  { href:'/tournaments',  label:'Tournaments',    icon:Medal,           permissions:['tournaments', 'sports'], group:'Content' },
   { href:'/community',    label:'Community',      icon:MessageSquare,   permission:'sports',     group:'Content' },
-  { href:'/venues',       label:'Venues',         icon:MapPin,          permission:'sports',     group:'Content' },
+  { href:'/venues',       label:'Venues',         icon:MapPin,          permissions:['sports', 'v4_venues_read'], group:'Content' },
   { href:'/sports',       label:'Sports',         icon:Trophy,          permission:'sports',     group:'Content' },
   { href:'/banners',      label:'Banners',        icon:ImageIcon,       permission:'sports',     group:'Content' },
   { href:'/notifications',label:'Notifications',  icon:Bell,            permission:'sports',     group:'Content' },
-  { href:'/admins',       label:'Manage Admins',  icon:Shield,          permission:'admins' },
+  { href:'/admins',       label:'Manage Admins',  icon:Shield,          superAdminOnly:true },
 ];
 
 export function Sidebar({ isOpen, onClose }: { isOpen?: boolean; onClose?: () => void }) {
-  const { admin, logout, hasPermission } = useAuth();
+  const { admin, logout, hasPermission, hasAnyPermission } = useAuth();
   const location = useLocation();
   const initials = admin ? `${admin.firstName[0]}${admin.lastName[0]}` : 'AD';
 
   const visibleNav = NAV.filter(n => {
     if (n.superAdminOnly) {
       return admin?.role === 'super_admin';
+    }
+    if (n.permissions?.length) {
+      return hasAnyPermission(n.permissions as any);
     }
     return n.permission ? hasPermission(n.permission as any) : true;
   });

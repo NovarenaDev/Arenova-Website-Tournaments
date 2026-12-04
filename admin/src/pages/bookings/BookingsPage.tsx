@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { CalendarDays, CheckCircle, Clock, XCircle, AlertTriangle } from 'lucide-react';
-import { Card, CardHeader, CardTitle, CardContent, Badge, Button, SearchBar, FilterPill, StatCard, Table, Thead, Tbody, Th, Td, Tr, EmptyState, Pagination, usePagination, TableSkeleton, Modal } from '../../components/ui';
+import { Card, CardHeader, CardTitle, CardContent, Badge, Button, SearchBar, FilterPill, StatCard, Table, Thead, Tbody, Th, Td, Tr, EmptyState, Pagination, usePagination, TableSkeleton, Modal, StructuredDataView } from '../../components/ui';
 import {
   getAdminBookings,
   updateBookingStatus,
@@ -15,7 +15,12 @@ import {
   getAdminNoShowEvidenceV2,
   reviewAdminNoShowV2,
   getAdminCompletionsV2,
-  cancelAdminSessionV2
+  cancelAdminSessionV2,
+  getAdminBookingsV2,
+  getAdminBookingDetailV2,
+  verifySessionAttendanceV2,
+  verifySessionCompleteV2,
+  getSessionAttendanceV2
 } from '../../api';
 import { useAuth } from '../../contexts/AuthContext';
 import type { Booking, BookingStatus } from '../../types';
@@ -82,15 +87,56 @@ const getBookingSport = (b: any) => {
 
 const getBookingLocation = (b: any) => {
   if (!b) return '—';
+  const venueObj = (typeof b.venue === 'object' && b.venue) || b.occurrence?.venue || b.session?.venue || (typeof b.venueId === 'object' ? b.venueId : null);
+  if (b.venueName) return String(b.venueName);
+  if (venueObj?.name) return String(venueObj.name);
+  if (venueObj?.address) return String(venueObj.address);
+  if (venueObj?.city) return String(venueObj.city);
+  if (typeof b.venue === 'string' && b.venue.trim() && !/^[0-9a-fA-F]{24}$/.test(b.venue.trim())) return b.venue.trim();
   if (b.location) {
-    if (typeof b.location === 'object') return b.location.name || b.location.address || '—';
-    return String(b.location);
+    if (typeof b.location === 'object') {
+      if (b.location.name || b.location.address || b.location.city) {
+        return String(b.location.name || b.location.address || b.location.city);
+      }
+      if (Array.isArray(b.location.coordinates) && b.location.coordinates.length >= 2) {
+        return `${Number(b.location.coordinates[1]).toFixed(4)}, ${Number(b.location.coordinates[0]).toFixed(4)}`;
+      }
+      if (b.location.lat !== undefined && b.location.lng !== undefined) {
+        return `${Number(b.location.lat).toFixed(4)}, ${Number(b.location.lng).toFixed(4)}`;
+      }
+    } else if (typeof b.location === 'string' && b.location.trim()) {
+      return b.location.trim();
+    }
   }
-  if (b.venue) {
-    if (typeof b.venue === 'object') return b.venue.name || b.venue.city || '—';
-    return String(b.venue);
+  if (b.address) return String(b.address);
+  if (b.city) return String(b.city);
+  if (b.lat !== undefined && b.lng !== undefined) {
+    return `${Number(b.lat).toFixed(4)}, ${Number(b.lng).toFixed(4)}`;
   }
   return '—';
+};
+
+const getBookingDateTime = (b: any) => {
+  if (!b) return '—';
+  const rawDate = b.date || b.sessionDate || b.occurrence?.date || b.session?.date;
+  const rawTime = b.time || b.startTime || b.occurrence?.startTime || b.session?.startTime;
+  if (rawDate) {
+    const parsed = new Date(rawDate);
+    const dateStr = !isNaN(parsed.getTime()) && String(rawDate).includes('T')
+      ? parsed.toLocaleDateString('en-IN')
+      : String(rawDate);
+    return `${dateStr}${rawTime ? ` ${rawTime}` : ''}`.trim();
+  }
+  const iso = b.startAt || b.scheduledAt || b.occurrence?.startAt || b.session?.startAt || b.slot?.startAt || b.createdAt;
+  if (iso) {
+    const d = new Date(iso);
+    if (!isNaN(d.getTime())) {
+      const dateStr = d.toLocaleDateString('en-IN');
+      const timeStr = rawTime || d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+      return `${dateStr} ${timeStr}`.trim();
+    }
+  }
+  return rawTime ? String(rawTime) : '—';
 };
 
 const getBookingAmount = (b: any) => {
@@ -99,16 +145,17 @@ const getBookingAmount = (b: any) => {
 };
 
 export default function BookingsPage() {
-  const { can } = useAuth();
+  const { can, isSuperAdmin } = useAuth();
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [coachMap, setCoachMap] = useState<Record<string, string>>({});
   const [userMap, setUserMap]   = useState<Record<string, string>>({});
   const [loading, setLoading]   = useState(true);
   const [search, setSearch]     = useState('');
   const [filter, setFilter]     = useState<BookingStatus | 'All'>('All');
-  const [viewTab, setViewTab]   = useState<'bookings' | 'calendar' | 'reviews' | 'noshows' | 'completions'>('bookings');
+  const [viewTab, setViewTab]   = useState<'bookings' | 'prepaid' | 'calendar' | 'reviews' | 'noshows' | 'completions'>('bookings');
   const [v2Sessions, setV2Sessions] = useState<any[]>([]);
   const [v2Loading, setV2Loading]   = useState(false);
+  const [v2Bookings, setV2Bookings] = useState<any[]>([]);
   const [v2Reviews, setV2Reviews]   = useState<any[]>([]);
   const [v2NoShows, setV2NoShows]   = useState<any[]>([]);
   const [v2Completions, setV2Completions] = useState<any[]>([]);
@@ -128,10 +175,13 @@ export default function BookingsPage() {
     }
   }, []);
 
-  const loadV2Tab = useCallback(async (tab: 'reviews' | 'noshows' | 'completions') => {
+  const loadV2Tab = useCallback(async (tab: 'prepaid' | 'reviews' | 'noshows' | 'completions') => {
     try {
       setV2TabLoading(true);
-      if (tab === 'reviews') {
+      if (tab === 'prepaid') {
+        const res = await getAdminBookingsV2({ limit: 100 });
+        setV2Bookings(extractDataList(res));
+      } else if (tab === 'reviews') {
         const res = await getAdminSessionReviewsV2({ limit: 100 });
         setV2Reviews(extractDataList(res));
       } else if (tab === 'noshows') {
@@ -142,7 +192,8 @@ export default function BookingsPage() {
         setV2Completions(extractDataList(res));
       }
     } catch {
-      if (tab === 'reviews') setV2Reviews([]);
+      if (tab === 'prepaid') setV2Bookings([]);
+      else if (tab === 'reviews') setV2Reviews([]);
       else if (tab === 'noshows') setV2NoShows([]);
       else setV2Completions([]);
     } finally {
@@ -152,7 +203,7 @@ export default function BookingsPage() {
 
   useEffect(() => {
     if (viewTab === 'calendar') loadV2Sessions();
-    else if (viewTab === 'reviews' || viewTab === 'noshows' || viewTab === 'completions') loadV2Tab(viewTab);
+    else if (viewTab === 'prepaid' || viewTab === 'reviews' || viewTab === 'noshows' || viewTab === 'completions') loadV2Tab(viewTab);
   }, [viewTab, loadV2Sessions, loadV2Tab]);
 
   const load = useCallback(async () => {
@@ -301,13 +352,71 @@ export default function BookingsPage() {
 
       <div className="flex gap-2 flex-wrap">
         <FilterPill label="Bookings" active={viewTab === 'bookings'} onClick={() => setViewTab('bookings')} />
+        <FilterPill label="Prepaid Bookings" active={viewTab === 'prepaid'} onClick={() => setViewTab('prepaid')} />
         <FilterPill label="Master Coaching Calendar" active={viewTab === 'calendar'} onClick={() => setViewTab('calendar')} />
         <FilterPill label="Session Reviews" active={viewTab === 'reviews'} onClick={() => setViewTab('reviews')} />
         <FilterPill label="No-Show Claims" active={viewTab === 'noshows'} onClick={() => setViewTab('noshows')} />
         <FilterPill label="Completions" active={viewTab === 'completions'} onClick={() => setViewTab('completions')} />
       </div>
 
-      {viewTab === 'calendar' ? (
+      {viewTab === 'prepaid' ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Prepaid Bookings ({v2Bookings.length})</CardTitle>
+            <Button variant="outline" className="h-8 text-xs" onClick={() => loadV2Tab('prepaid')}>Refresh</Button>
+          </CardHeader>
+          <CardContent className="px-0 pb-0">
+            {v2TabLoading ? (
+              <TableSkeleton rows={5} cols={9} />
+            ) : v2Bookings.length === 0 ? (
+              <EmptyState icon={<CalendarDays className="h-8 w-8 text-slate-300" />} title="No prepaid bookings found" />
+            ) : (
+              <Table>
+                <Thead>
+                  <Tr>
+                    <Th>Booking ID</Th>
+                    <Th>Participant</Th>
+                    <Th>Coach</Th>
+                    <Th>Sport</Th>
+                    <Th>Date & Time</Th>
+                    <Th>Location</Th>
+                    <Th>Amount</Th>
+                    <Th>Status</Th>
+                    <Th>Actions</Th>
+                  </Tr>
+                </Thead>
+                <Tbody>
+                  {v2Bookings.map((b: any, idx: number) => {
+                    const bid = String(b._id || b.id || b.bookingId || idx);
+                    const amt = b.amountPaise ? `₹${(b.amountPaise / 100).toFixed(2)}` : b.amount ? `₹${b.amount}` : '—';
+                    const resolvedCoach = b.coach?.name || b.coachName || coachMap[String(b.currentCoachId || b.coachId || '')] || b.currentCoachId || b.coachId || '—';
+                    return (
+                      <Tr key={bid}>
+                        <Td className="font-mono text-xs text-slate-700">{bid}</Td>
+                        <Td className="text-xs text-slate-800">{b.participant?.name || b.participantName || b.user?.name || '—'}</Td>
+                        <Td className="text-xs text-slate-700">{resolvedCoach}</Td>
+                        <Td><Badge className="badge-blue">{getBookingSport(b)}</Badge></Td>
+                        <Td className="text-xs text-slate-600 whitespace-nowrap">{getBookingDateTime(b)}</Td>
+                        <Td className="text-xs text-slate-600 max-w-[160px] truncate" title={getBookingLocation(b)}>{getBookingLocation(b)}</Td>
+                        <Td className="text-xs font-semibold text-slate-900">{amt}</Td>
+                        <Td><Badge className="badge-blue">{b.status || 'CONFIRMED'}</Badge></Td>
+                        <Td>
+                          <Button variant="outline" className="h-7 text-[10px] px-2" onClick={async () => {
+                            try {
+                              const res: any = await getAdminBookingDetailV2(bid);
+                              setDetailModal({ open: true, title: `Booking Detail (${bid})`, data: res?.data ?? res });
+                            } catch (e: any) { alert(e?.message || 'Failed to load booking detail'); }
+                          }}>View Detail</Button>
+                        </Td>
+                      </Tr>
+                    );
+                  })}
+                </Tbody>
+              </Table>
+            )}
+          </CardContent>
+        </Card>
+      ) : viewTab === 'calendar' ? (
         <Card>
           <CardHeader>
             <CardTitle>Master Coaching Calendar ({v2Sessions.length})</CardTitle>
@@ -347,10 +456,30 @@ export default function BookingsPage() {
                         <Td className="text-xs text-slate-600">{s.attendanceStatus ?? s.attendanceCount ?? '—'}</Td>
                         <Td><Badge className={STATUS_MAP[st] || 'badge-gray'}>{st}</Badge></Td>
                         <Td>
-                          <div className="flex gap-1.5">
+                          <div className="flex gap-1.5 flex-wrap">
                             <Button variant="outline" className="h-7 text-[10px] px-2" onClick={() => handleViewParticipants(sid)}>Participants</Button>
-                            {st !== 'cancelled' && st !== 'completed' && (
-                              <Button variant="danger" className="h-7 text-[10px] px-2" onClick={() => setActionModal({ open: true, type: 'cancel', sessionId: sid, revision: typeof s.revision === 'number' ? s.revision : undefined, reason: '', saving: false })}>Cancel</Button>
+                            <Button variant="outline" className="h-7 text-[10px] px-2" onClick={async () => {
+                              try {
+                                const res: any = await getSessionAttendanceV2(sid);
+                                setDetailModal({ open: true, title: `Session Attendance (${sid})`, data: res?.data ?? res });
+                              } catch (e: any) { alert(e?.message || 'Failed to load attendance'); }
+                            }}>Attendance</Button>
+                            {isSuperAdmin && st !== 'cancelled' && st !== 'completed' && (
+                              <>
+                                <Button variant="outline" className="h-7 text-[10px] px-2" onClick={async () => {
+                                  try { await verifySessionAttendanceV2(sid, { decision: 'VERIFY', reason: 'Verified by Super Admin', ...(typeof s.revision === 'number' ? { expectedRevision: s.revision } : {}) }); await loadV2Sessions(); }
+                                  catch (e: any) { alert(e?.message || 'Attendance verification failed'); }
+                                }}>Verify Attendance</Button>
+                                <Button variant="outline" className="h-7 text-[10px] px-2" onClick={async () => {
+                                  try { await verifySessionAttendanceV2(sid, { decision: 'RETURN_FOR_CORRECTION', reason: 'Returned for correction', ...(typeof s.revision === 'number' ? { expectedRevision: s.revision } : {}) }); await loadV2Sessions(); }
+                                  catch (e: any) { alert(e?.message || 'Return for correction failed'); }
+                                }}>Return Attendance</Button>
+                                <Button variant="primary" className="h-7 text-[10px] px-2" onClick={async () => {
+                                  try { await verifySessionCompleteV2(sid, { verified: true }); await loadV2Sessions(); }
+                                  catch (e: any) { alert(e?.message || 'Completion verification failed'); }
+                                }}>Verify Complete</Button>
+                                <Button variant="danger" className="h-7 text-[10px] px-2" onClick={() => setActionModal({ open: true, type: 'cancel', sessionId: sid, revision: typeof s.revision === 'number' ? s.revision : undefined, reason: '', saving: false })}>Cancel</Button>
+                              </>
                             )}
                           </div>
                         </Td>
@@ -455,8 +584,10 @@ export default function BookingsPage() {
                         <Td className="text-xs text-slate-600 max-w-[200px] truncate">{n.reason || '—'}</Td>
                         <Td>
                           <div className="flex gap-1.5">
-                            <Button variant="outline" className="h-7 text-[10px] px-2" onClick={() => handleViewNoShowEvidence(cid)}>Evidence</Button>
-                            {sid && st === 'PENDING' && (
+                            {isSuperAdmin && (
+                              <Button variant="outline" className="h-7 text-[10px] px-2" onClick={() => handleViewNoShowEvidence(cid)}>Evidence</Button>
+                            )}
+                            {isSuperAdmin && sid && st === 'PENDING' && (
                               <>
                                 <Button variant="primary" className="h-7 text-[10px] px-2" onClick={() => setActionModal({ open: true, type: 'noshow', sessionId: sid, claimId: cid, decision: 'APPROVE', reason: '', saving: false })}>Approve</Button>
                                 <Button variant="danger" className="h-7 text-[10px] px-2" onClick={() => setActionModal({ open: true, type: 'noshow', sessionId: sid, claimId: cid, decision: 'REJECT', reason: '', saving: false })}>Reject</Button>
@@ -581,7 +712,7 @@ export default function BookingsPage() {
                         </span>
                       </Td>
                       <Td><Badge className="badge-blue">{sportName}</Badge></Td>
-                      <Td><span className="text-xs text-slate-600 whitespace-nowrap">{b.date || '—'} {b.time || ''}</span></Td>
+                      <Td><span className="text-xs text-slate-600 whitespace-nowrap">{getBookingDateTime(b)}</span></Td>
                       <Td><span className="text-xs text-slate-600 truncate max-w-[140px] block" title={locName}>{locName}</span></Td>
                       <Td><span className="text-sm font-bold text-slate-900">₹{amount.toLocaleString()}</span></Td>
                       <Td><Badge className={STATUS_MAP[statusStr] || 'badge-gray'}>{statusStr.replace('_', ' ')}</Badge></Td>
@@ -627,9 +758,7 @@ export default function BookingsPage() {
       )}
 
       <Modal open={detailModal.open} onClose={() => setDetailModal({ open: false, title: '', data: null })} title={detailModal.title}>
-        <pre className="text-xs bg-slate-50 border border-slate-200 rounded-lg p-3 overflow-auto max-h-80 text-slate-700">
-          {JSON.stringify(detailModal.data, null, 2)}
-        </pre>
+        <StructuredDataView data={detailModal.data} />
       </Modal>
 
       <Modal

@@ -630,3 +630,140 @@ export function AppShellSkeleton() {
   );
 }
 
+const SKIP_UI_KEYS = new Set(['__v', 'phone', 'phoneNumber']);
+
+const formatUiLabel = (key: string) =>
+  key
+    .replace(/\b[vV][24]_/g, '')
+    .replace(/([A-Z])/g, ' $1')
+    .replace(/_/g, ' ')
+    .trim();
+
+const formatUiValue = (key: string, val: any): string => {
+  if (val === null || val === undefined || val === '') return '—';
+  if (typeof val === 'boolean') return val ? 'Yes' : 'No';
+  if (typeof val === 'number' && key.toLowerCase().endsWith('paise')) {
+    return `₹${(val / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }
+  if (typeof val === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(val)) {
+    const d = new Date(val);
+    if (!isNaN(d.getTime())) return d.toLocaleString('en-IN');
+  }
+  return String(val);
+};
+
+export function StructuredDataView({ data }: { data: any }) {
+  if (data === null || data === undefined) {
+    return <p className="text-xs text-slate-500 py-4 text-center">No details available.</p>;
+  }
+
+  if (Array.isArray(data)) {
+    if (data.length === 0) {
+      return <p className="text-xs text-slate-500 py-4 text-center">No records found.</p>;
+    }
+    return (
+      <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+        {data.map((item, idx) => (
+          <div key={idx} className="p-3 rounded-xl bg-slate-50 border border-slate-200/90">
+            {item && typeof item === 'object' ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {Object.entries(item)
+                  .filter(([k, v]) => !SKIP_UI_KEYS.has(k) && v !== null && v !== undefined && v !== '' && typeof v !== 'object')
+                  .map(([k, v]) => (
+                    <div key={k} className="min-w-0">
+                      <p className="text-[10px] uppercase tracking-wide text-slate-500 truncate">{formatUiLabel(k)}</p>
+                      <p className="text-xs font-semibold text-slate-800 truncate">{formatUiValue(k, v)}</p>
+                    </div>
+                  ))}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-800">{String(item)}</p>
+            )}
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  if (typeof data !== 'object') {
+    return <p className="text-xs text-slate-800 py-2">{String(data)}</p>;
+  }
+
+  const scalarEntries = Object.entries(data).filter(
+    ([k, v]) => !SKIP_UI_KEYS.has(k) && v !== null && v !== undefined && v !== '' && typeof v !== 'object'
+  );
+  const arrayEntries = Object.entries(data).filter(
+    ([k, v]) => !SKIP_UI_KEYS.has(k) && Array.isArray(v)
+  ) as Array<[string, any[]]>;
+  const objectEntries = Object.entries(data).filter(
+    ([k, v]) => !SKIP_UI_KEYS.has(k) && v && typeof v === 'object' && !Array.isArray(v)
+  ) as Array<[string, Record<string, any>]>;
+
+  if (scalarEntries.length === 0 && arrayEntries.every(([, arr]) => arr.length === 0) && objectEntries.length === 0) {
+    return <p className="text-xs text-slate-500 py-6 text-center">No pending items or records found.</p>;
+  }
+
+  return (
+    <div className="space-y-4 max-h-80 overflow-y-auto pr-1">
+      {scalarEntries.length > 0 && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {scalarEntries.map(([k, v]) => (
+            <div key={k} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 min-w-0">
+              <p className="text-[10px] uppercase tracking-wide text-slate-500 truncate">{formatUiLabel(k)}</p>
+              <p className="text-xs font-semibold text-slate-900 mt-0.5 break-words">{formatUiValue(k, v)}</p>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {objectEntries.map(([k, obj]) => {
+        const sub = Object.entries(obj).filter(([sk, sv]) => !SKIP_UI_KEYS.has(sk) && sv !== null && sv !== undefined && sv !== '' && typeof sv !== 'object');
+        if (sub.length === 0) return null;
+        return (
+          <div key={k} className="space-y-1.5">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-600">{formatUiLabel(k)}</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200/80">
+              {sub.map(([sk, sv]) => (
+                <div key={sk} className="min-w-0">
+                  <p className="text-[10px] uppercase tracking-wide text-slate-500 truncate">{formatUiLabel(sk)}</p>
+                  <p className="text-xs font-semibold text-slate-800 truncate">{formatUiValue(sk, sv)}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })}
+
+      {arrayEntries.map(([k, arr]) => (
+        <div key={k} className="space-y-1.5">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-600">{formatUiLabel(k)} ({arr.length})</p>
+          {arr.length === 0 ? (
+            <p className="text-xs text-slate-400 bg-slate-50 border border-slate-200/70 rounded-xl px-3 py-2">No {formatUiLabel(k).toLowerCase()} found.</p>
+          ) : (
+            <div className="space-y-1.5">
+              {arr.map((item, idx) => (
+                <div key={idx} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs">
+                  {item && typeof item === 'object' ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {Object.entries(item)
+                        .filter(([sk, sv]) => !SKIP_UI_KEYS.has(sk) && sv !== null && sv !== undefined && sv !== '' && typeof sv !== 'object')
+                        .map(([sk, sv]) => (
+                          <div key={sk} className="min-w-0">
+                            <p className="text-[10px] uppercase tracking-wide text-slate-500 truncate">{formatUiLabel(sk)}</p>
+                            <p className="text-xs font-semibold text-slate-800 truncate">{formatUiValue(sk, sv)}</p>
+                          </div>
+                        ))}
+                    </div>
+                  ) : (
+                    <span className="text-slate-800">{String(item)}</span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+

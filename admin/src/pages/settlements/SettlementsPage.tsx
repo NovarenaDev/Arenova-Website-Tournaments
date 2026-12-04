@@ -7,25 +7,37 @@ import {
 } from 'lucide-react';
 import {
   getAdminDisputes, getSettlementDetail, resolveDispute,
-  getAdminWithdrawals, approveWithdrawal, rejectWithdrawal,
-  getAdminRefunds, approveRefund, rejectRefund, reconcileRefund,
+  getAdminWithdrawals, approveWithdrawal, rejectWithdrawal, getWalletSettings,
+  getAdminRefunds, getAdminRefundDetail, createAdminRefund, getAdminRefundOperations, retryAdminRefundJob, approveRefund, rejectRefund, reconcileRefund,
   getAdminCoaches, getCustomers, getAdminBookings,
   extractDataList,
-  getAdminSwapsV2, getAdminSwapCandidatesV2, assignSwapReplacementV2, getAdminSwapDecisionsV2,
+  getAdminSwapsV2, getAdminSwapCandidatesV2, assignSwapReplacementV2, getAdminSwapDecisionsV2, recheckAdminSwapV2,
   getAdminRefundsV2, getAdminRefundDetailV2, reconcileAdminRefundV2,
   getAdminDisputesV2, resolveAdminDisputeV2,
-  getCheckoutReconciliationV2, refundCheckoutReconciliationV2
+  getCheckoutReconciliationV2, refundCheckoutReconciliationV2,
+  getAdminEarningsV2, getSessionSettlementV2, releaseSessionSettlementV2, fundAdminEarningV2, triggerSessionSettlementV2
 } from '../../api';
 import { DisputeItem, SettlementDetail, RefundItem } from '../../types';
 import {
   Card, CardHeader, CardTitle, CardContent, Badge, Button,
   StatCard, Table, Thead, Tbody, Th, Td, Tr, EmptyState, Modal, ConfirmDialog,
-  Pagination, usePagination, TableSkeleton
+  Pagination, usePagination, TableSkeleton, StructuredDataView
 } from '../../components/ui';
 import { useAuth } from '../../contexts/AuthContext';
 import { clsx } from 'clsx';
 
-type ActiveTab = 'disputes' | 'withdrawals' | 'refunds' | 'swaps_v4' | 'disputes_v4' | 'refunds_v4';
+const getRefundStatusLabel = (status?: string) => {
+  const s = String(status || '').toUpperCase();
+  if (s === 'REQUESTED' || s === 'PENDING') return 'Waiting for review';
+  if (s === 'APPROVED') return 'Approved; waiting for processing';
+  if (s === 'PROCESSING') return 'Refund processing';
+  if (s === 'COMPLETED' || s === 'PROCESSED' || s === 'RECONCILED') return 'Refund processed';
+  if (s === 'FAILED' || s === 'MANUAL_REVIEW') return 'Refund needs attention';
+  if (s === 'REJECTED') return 'Refund rejected';
+  return status || 'Waiting for review';
+};
+
+type ActiveTab = 'disputes' | 'withdrawals' | 'refunds' | 'swaps_v4' | 'disputes_v4' | 'refunds_v4' | 'earnings';
 
 export default function SettlementsPage() {
   const { admin, hasPermission } = useAuth();
@@ -37,6 +49,7 @@ export default function SettlementsPage() {
   const [v4Disputes, setV4Disputes] = useState<any[]>([]);
   const [v4Recon, setV4Recon] = useState<any[]>([]);
   const [v4Refunds, setV4Refunds] = useState<any[]>([]);
+  const [v4Earnings, setV4Earnings] = useState<any[]>([]);
   const [v4Loading, setV4Loading] = useState(false);
   const [v4DetailModal, setV4DetailModal] = useState<{ open: boolean; title: string; data: any }>({ open: false, title: '', data: null });
   const [v4SwapModal, setV4SwapModal] = useState<{ open: boolean; swapId: string; candidates: any[]; coachId: string; saving: boolean }>({ open: false, swapId: '', candidates: [], coachId: '', saving: false });
@@ -75,6 +88,11 @@ export default function SettlementsPage() {
   const [refunds, setRefunds] = useState<RefundItem[]>([]);
   const [loadingRefunds, setLoadingRefunds] = useState(false);
   const [refundStatusFilter, setRefundStatusFilter] = useState<string>('all');
+  const [refundSourceType, setRefundSourceType] = useState<'SESSION' | 'TOURNAMENT' | 'SUBSCRIPTION'>('SESSION');
+  const [refundReviewOnly, setRefundReviewOnly] = useState(false);
+  const [walletSettings, setWalletSettings] = useState<any>(null);
+  const [refundCaseDetail, setRefundCaseDetail] = useState<{ open: boolean; loading: boolean; data: any }>({ open: false, loading: false, data: null });
+  const [createRefundModal, setCreateRefundModal] = useState<{ open: boolean; sourceId: string; reason: string; saving: boolean }>({ open: false, sourceId: '', reason: '', saving: false });
   const [refundActionModal, setRefundActionModal] = useState<{
     id: string;
     action: 'approve' | 'reject' | 'reconcile';
@@ -175,9 +193,12 @@ export default function SettlementsPage() {
   const loadRefunds = useCallback(async () => {
     try {
       setLoadingRefunds(true);
-      const params: Record<string, any> = { sourceType: 'SESSION' };
+      const params: Record<string, any> = { sourceType: refundSourceType };
       if (refundStatusFilter && refundStatusFilter !== 'all') {
         params.status = refundStatusFilter;
+      }
+      if (refundReviewOnly) {
+        params.reviewRequired = 'true';
       }
       const res = await getAdminRefunds(params);
       const list = extractDataList<RefundItem>(res);
@@ -188,9 +209,9 @@ export default function SettlementsPage() {
     } finally {
       setLoadingRefunds(false);
     }
-  }, [refundStatusFilter]);
+  }, [refundStatusFilter, refundSourceType, refundReviewOnly]);
 
-  const loadV4Tab = useCallback(async (tab: 'swaps_v4' | 'disputes_v4' | 'refunds_v4') => {
+  const loadV4Tab = useCallback(async (tab: 'swaps_v4' | 'disputes_v4' | 'refunds_v4' | 'earnings') => {
     try {
       setV4Loading(true);
       if (tab === 'swaps_v4') {
@@ -203,6 +224,9 @@ export default function SettlementsPage() {
         ]);
         setV4Disputes(dRes.status === 'fulfilled' ? extractDataList(dRes.value) : []);
         setV4Recon(rRes.status === 'fulfilled' ? extractDataList(rRes.value) : []);
+      } else if (tab === 'earnings') {
+        const res = await getAdminEarningsV2({ limit: 100 });
+        setV4Earnings(extractDataList(res));
       } else {
         const res = await getAdminRefundsV2({ limit: 100 });
         setV4Refunds(extractDataList(res));
@@ -210,6 +234,7 @@ export default function SettlementsPage() {
     } catch {
       if (tab === 'swaps_v4') setV4Swaps([]);
       else if (tab === 'disputes_v4') { setV4Disputes([]); setV4Recon([]); }
+      else if (tab === 'earnings') setV4Earnings([]);
       else setV4Refunds([]);
     } finally {
       setV4Loading(false);
@@ -218,10 +243,15 @@ export default function SettlementsPage() {
 
   useEffect(() => {
     if (activeTab === 'disputes') loadDisputes();
-    else if (activeTab === 'withdrawals') loadWithdrawals();
+    else if (activeTab === 'withdrawals') {
+      loadWithdrawals();
+      if (isSuperAdmin) {
+        getWalletSettings().then((r: any) => setWalletSettings(r?.data ?? r ?? null)).catch(() => {});
+      }
+    }
     else if (activeTab === 'refunds') loadRefunds();
     else loadV4Tab(activeTab);
-  }, [activeTab, loadDisputes, loadWithdrawals, loadRefunds, loadV4Tab]);
+  }, [activeTab, isSuperAdmin, loadDisputes, loadWithdrawals, loadRefunds, loadV4Tab]);
 
   const handleOpenSwapCandidates = async (swapId: string) => {
     try {
@@ -364,7 +394,7 @@ export default function SettlementsPage() {
     try {
       setProcessingRefund(true);
       if (action === 'approve') {
-        await approveRefund(id, { notes });
+        await approveRefund(id, { reason: notes || reason || 'Approved by admin', policyReference: gatewayRef || 'ADMIN_REVIEW' });
       } else if (action === 'reject') {
         await rejectRefund(id, reason);
       } else {
@@ -520,6 +550,19 @@ export default function SettlementsPage() {
         >
           <RotateCcw className="h-4 w-4" />
           Session Refunds
+        </button>
+
+        <button
+          onClick={() => setActiveTab('earnings')}
+          className={clsx(
+            "flex items-center gap-2 pb-3 pt-1 px-3 sm:px-4 text-xs sm:text-sm font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap flex-shrink-0",
+            activeTab === 'earnings'
+              ? "border-[#F05A22] text-[#F05A22]"
+              : "border-transparent text-slate-500 hover:text-slate-800"
+          )}
+        >
+          <DollarSign className="h-4 w-4" />
+          Earnings & Release
         </button>
       </div>
 
@@ -758,7 +801,7 @@ export default function SettlementsPage() {
             />
           </div>
 
-          <div className="flex items-center justify-between bg-white p-3.5 rounded-2xl border border-slate-200/80 shadow-sm">
+          <div className="flex items-center justify-between bg-white p-3.5 rounded-2xl border border-slate-200/80 shadow-sm flex-wrap gap-2">
             <div className="flex items-center gap-2 flex-wrap">
               {['pending', 'approved', 'rejected', 'all'].map(st => (
                 <button
@@ -775,6 +818,11 @@ export default function SettlementsPage() {
                 </button>
               ))}
             </div>
+            {isSuperAdmin && walletSettings && (
+              <Button variant="outline" className="h-8 text-xs" onClick={() => setV4DetailModal({ open: true, title: 'Wallet Settings', data: walletSettings })}>
+                Wallet Settings
+              </Button>
+            )}
           </div>
 
           <Card>
@@ -946,6 +994,44 @@ export default function SettlementsPage() {
                 </button>
               ))}
             </div>
+            <div className="flex items-center gap-1.5 ml-auto flex-wrap">
+              {(['SESSION', 'TOURNAMENT', ...(isSuperAdmin ? ['SUBSCRIPTION'] as const : [])] as const).map(src => (
+                <button
+                  key={src}
+                  onClick={() => setRefundSourceType(src)}
+                  className={clsx(
+                    "px-3 py-1.5 rounded-xl text-xs font-medium transition-colors cursor-pointer",
+                    refundSourceType === src
+                      ? "bg-slate-900 text-white shadow-sm"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  )}
+                >
+                  {src === 'SESSION' ? 'Coaching' : src === 'TOURNAMENT' ? 'Tournaments' : 'Subscriptions'}
+                </button>
+              ))}
+              <button
+                onClick={() => setRefundReviewOnly(prev => !prev)}
+                className={clsx(
+                  "px-3 py-1.5 rounded-xl text-xs font-medium transition-colors cursor-pointer",
+                  refundReviewOnly ? "bg-amber-600 text-white shadow-sm" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                )}
+              >
+                Review Required
+              </button>
+              {isSuperAdmin && (
+                <>
+                  <Button variant="outline" className="h-8 text-xs" onClick={async () => {
+                    try {
+                      const res: any = await getAdminRefundOperations({ page: 1, limit: 20 });
+                      setV4DetailModal({ open: true, title: 'Refund Operations Queue', data: res?.data ?? res });
+                    } catch (e: any) { alert(e?.message || 'Failed to load operations queue'); }
+                  }}>Ops Queue</Button>
+                  <Button variant="primary" className="h-8 text-xs" onClick={() => setCreateRefundModal({ open: true, sourceId: '', reason: '', saving: false })}>
+                    Create Refund Case
+                  </Button>
+                </>
+              )}
+            </div>
           </div>
 
           <Card>
@@ -1006,16 +1092,40 @@ export default function SettlementsPage() {
                           </span>
                         </Td>
                         <Td>
-                          <Badge className={clsx(
-                            r.status === 'reconciled' || r.status === 'approved' || r.status === 'processed' ? 'badge-green' :
-                            r.status === 'pending' ? 'badge-amber' :
-                            r.status === 'rejected' ? 'badge-red' : 'badge-gray'
-                          )}>
-                            {r.status || 'pending'}
-                          </Badge>
+                          <div className="flex flex-col gap-1">
+                            <Badge className={clsx(
+                              r.status === 'reconciled' || r.status === 'approved' || r.status === 'processed' || String(r.status).toUpperCase() === 'COMPLETED' ? 'badge-green' :
+                              r.status === 'pending' || String(r.status).toUpperCase() === 'REQUESTED' ? 'badge-amber' :
+                              r.status === 'rejected' || String(r.status).toUpperCase() === 'REJECTED' ? 'badge-red' : 'badge-gray'
+                            )}>
+                              {getRefundStatusLabel(r.status)}
+                            </Badge>
+                            {((r as any).reviewRequired || (r as any).walletStatus === 'MANUAL_REVIEW') && (
+                              <Badge className="badge-red">Attention Required</Badge>
+                            )}
+                            {(r as any).providerStatus && (
+                              <span className="text-[10px] text-slate-500">Gateway: {(r as any).providerStatus}</span>
+                            )}
+                          </div>
                         </Td>
                         <Td className="text-right">
                           <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                            <Button
+                              variant="outline"
+                              className="text-xs py-1 px-2 h-7"
+                              onClick={async () => {
+                                setRefundCaseDetail({ open: true, loading: true, data: null });
+                                try {
+                                  const res: any = await getAdminRefundDetail(id);
+                                  setRefundCaseDetail({ open: true, loading: false, data: res?.data ?? res });
+                                } catch (e: any) {
+                                  setRefundCaseDetail({ open: false, loading: false, data: null });
+                                  alert(e?.message || 'Failed to load refund detail');
+                                }
+                              }}
+                            >
+                              Detail
+                            </Button>
                             {isPending && (
                               <>
                                 <Button
@@ -1101,7 +1211,15 @@ export default function SettlementsPage() {
                         <Td><Badge className="badge-amber">{s.status || 'PENDING'}</Badge></Td>
                         <Td>
                           <div className="flex gap-1.5">
-                            <Button variant="primary" className="h-7 text-[10px] px-2" onClick={() => handleOpenSwapCandidates(id)}>Assign</Button>
+                            {(isSuperAdmin || hasPermission('v4_replacements_write')) && (
+                              <Button variant="primary" className="h-7 text-[10px] px-2" onClick={() => handleOpenSwapCandidates(id)}>Assign</Button>
+                            )}
+                            {isSuperAdmin && (
+                              <Button variant="outline" className="h-7 text-[10px] px-2" onClick={async () => {
+                                try { await recheckAdminSwapV2(id); await loadV4Tab('swaps_v4'); }
+                                catch (e: any) { alert(e?.message || 'Recheck failed'); }
+                              }}>Recheck</Button>
+                            )}
                             <Button variant="outline" className="h-7 text-[10px] px-2" onClick={() => handleViewSwapDecisions(id)}>Decisions</Button>
                           </div>
                         </Td>
@@ -1149,10 +1267,11 @@ export default function SettlementsPage() {
                           <Td className="text-xs text-slate-600 max-w-[240px] truncate">{d.reason || '—'}</Td>
                           <Td><Badge className={st === 'RESOLVED' ? 'badge-green' : 'badge-amber'}>{st}</Badge></Td>
                           <Td>
-                            {st !== 'RESOLVED' && (
-                              <div className="flex gap-1.5">
-                                <Button variant="primary" className="h-7 text-[10px] px-2" onClick={() => setV4ActionModal({ open: true, type: 'dispute', id, decision: 'RELEASE_TO_COACH', reason: '', saving: false })}>Release</Button>
-                                <Button variant="danger" className="h-7 text-[10px] px-2" onClick={() => setV4ActionModal({ open: true, type: 'dispute', id, decision: 'REFUND_TO_CUSTOMER', reason: '', saving: false })}>Refund</Button>
+                            {isSuperAdmin && st !== 'RESOLVED' && (
+                              <div className="flex gap-1.5 flex-wrap">
+                                <Button variant="primary" className="h-7 text-[10px] px-2" onClick={() => setV4ActionModal({ open: true, type: 'dispute', id, decision: 'EARNINGS_ALLOWED', reason: '', saving: false })}>Allow Earnings</Button>
+                                <Button variant="outline" className="h-7 text-[10px] px-2" onClick={() => setV4ActionModal({ open: true, type: 'dispute', id, decision: 'REFUND_QUEUED', reason: '', saving: false })}>Queue Refund</Button>
+                                <Button variant="danger" className="h-7 text-[10px] px-2" onClick={() => setV4ActionModal({ open: true, type: 'dispute', id, decision: 'COACH_ABSENCE_REFUND', reason: '', saving: false })}>Coach Absence Refund</Button>
                               </div>
                             )}
                           </Td>
@@ -1209,6 +1328,85 @@ export default function SettlementsPage() {
         </div>
       )}
 
+      {activeTab === 'earnings' && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Earnings & Settlement Release ({v4Earnings.length})</CardTitle>
+            <Button variant="outline" className="h-8 text-xs" onClick={() => loadV4Tab('earnings')}>Refresh</Button>
+          </CardHeader>
+          <CardContent className="px-0 pb-0">
+            {v4Loading ? (
+              <TableSkeleton rows={5} cols={6} />
+            ) : v4Earnings.length === 0 ? (
+              <EmptyState icon={<DollarSign className="h-8 w-8 text-slate-300" />} title="No earnings records found" />
+            ) : (
+              <Table>
+                <Thead>
+                  <Tr>
+                    <Th>Session / Earning ID</Th>
+                    <Th>Coach</Th>
+                    <Th>Net Amount</Th>
+                    <Th>Status</Th>
+                    <Th>Actions</Th>
+                  </Tr>
+                </Thead>
+                <Tbody>
+                  {v4Earnings.map((e: any, idx: number) => {
+                    const id = String(e.sessionId || e._id || e.id || idx);
+                    const amt = e.netPaise ? `₹${(e.netPaise / 100).toFixed(2)}` : e.amountPaise ? `₹${(e.amountPaise / 100).toFixed(2)}` : e.amount ? `₹${e.amount}` : '—';
+                    const st = String(e.status || 'PENDING').toUpperCase();
+                    return (
+                      <Tr key={id}>
+                        <Td className="font-mono text-xs text-slate-700">{id}</Td>
+                        <Td className="text-xs text-slate-800">{e.coach?.name || e.coachName || coachMap[String(e.coachId || '')] || '—'}</Td>
+                        <Td className="text-xs font-semibold text-emerald-700">{amt}</Td>
+                        <Td><Badge className={st === 'RELEASED' || st === 'SETTLED' ? 'badge-green' : 'badge-amber'}>{st}</Badge></Td>
+                        <Td>
+                          <div className="flex gap-1.5">
+                            {isSuperAdmin && (
+                              <Button variant="outline" className="h-7 text-[10px] px-2" onClick={async () => {
+                                try {
+                                  const res: any = await getSessionSettlementV2(id);
+                                  setV4DetailModal({ open: true, title: `Settlement Detail (${id})`, data: res?.data ?? res });
+                                } catch (err: any) { alert(err?.message || 'Failed to load settlement'); }
+                              }}>Detail</Button>
+                            )}
+                            {isSuperAdmin && st !== 'FUNDED' && st !== 'RELEASED' && st !== 'SETTLED' && (
+                              <Button variant="outline" className="h-7 text-[10px] px-2" onClick={async () => {
+                                try {
+                                  await fundAdminEarningV2(id, { reason: 'Funded by super admin' });
+                                  await loadV4Tab('earnings');
+                                } catch (err: any) { alert(err?.message || 'Failed to fund earning'); }
+                              }}>Fund</Button>
+                            )}
+                            {isSuperAdmin && st !== 'RELEASED' && st !== 'SETTLED' && (
+                              <>
+                                <Button variant="outline" className="h-7 text-[10px] px-2" onClick={async () => {
+                                  try {
+                                    await triggerSessionSettlementV2(id, { reason: 'Triggered by super admin' });
+                                    await loadV4Tab('earnings');
+                                  } catch (err: any) { alert(err?.message || 'Failed to trigger settlement'); }
+                                }}>Trigger Settlement</Button>
+                                <Button variant="primary" className="h-7 text-[10px] px-2" onClick={async () => {
+                                  try {
+                                    await releaseSessionSettlementV2(id, { reason: 'Released by admin' });
+                                    await loadV4Tab('earnings');
+                                  } catch (err: any) { alert(err?.message || 'Failed to release settlement'); }
+                                }}>Release</Button>
+                              </>
+                            )}
+                          </div>
+                        </Td>
+                      </Tr>
+                    );
+                  })}
+                </Tbody>
+              </Table>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
       {activeTab === 'refunds_v4' && (
         <Card>
           <CardHeader>
@@ -1227,6 +1425,8 @@ export default function SettlementsPage() {
                     <Th>Refund ID</Th>
                     <Th>Amount</Th>
                     <Th>Status</Th>
+                    <Th>Provider Status</Th>
+                    <Th>Review Required</Th>
                     <Th>Created</Th>
                     <Th>Actions</Th>
                   </Tr>
@@ -1239,7 +1439,9 @@ export default function SettlementsPage() {
                       <Tr key={id}>
                         <Td className="font-mono text-xs text-slate-700">{id}</Td>
                         <Td className="text-xs font-semibold text-slate-900">{amt}</Td>
-                        <Td><Badge className="badge-blue">{r.status || 'PENDING'}</Badge></Td>
+                        <Td><Badge className="badge-blue">{r.status || 'REQUESTED'}</Badge></Td>
+                        <Td className="text-xs text-slate-600">{r.providerStatus || '—'}</Td>
+                        <Td><Badge className={r.reviewRequired ? 'badge-amber' : 'badge-gray'}>{r.reviewRequired ? 'Yes' : 'No'}</Badge></Td>
                         <Td className="text-xs text-slate-500">{r.createdAt ? new Date(r.createdAt).toLocaleDateString('en-IN') : '—'}</Td>
                         <Td>
                           <div className="flex gap-1.5">
@@ -1258,9 +1460,7 @@ export default function SettlementsPage() {
       )}
 
       <Modal open={v4DetailModal.open} onClose={() => setV4DetailModal({ open: false, title: '', data: null })} title={v4DetailModal.title}>
-        <pre className="text-xs bg-slate-50 border border-slate-200 rounded-lg p-3 overflow-auto max-h-80 text-slate-700">
-          {JSON.stringify(v4DetailModal.data, null, 2)}
-        </pre>
+        <StructuredDataView data={v4DetailModal.data} />
       </Modal>
 
       <Modal open={v4SwapModal.open} onClose={() => setV4SwapModal(prev => ({ ...prev, open: false }))} title="Assign Replacement Coach">
@@ -1320,6 +1520,115 @@ export default function SettlementsPage() {
             <Button variant="primary" onClick={handleV4ActionSubmit} disabled={v4ActionModal.saving}>
               {v4ActionModal.saving ? 'Submitting...' : 'Confirm'}
             </Button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={refundCaseDetail.open}
+        onClose={() => setRefundCaseDetail({ open: false, loading: false, data: null })}
+        title="Refund Case Detail"
+        size="lg"
+      >
+        {refundCaseDetail.loading ? (
+          <p className="text-xs text-slate-500 py-8 text-center">Loading refund detail...</p>
+        ) : refundCaseDetail.data ? (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                <p className="text-[10px] uppercase text-slate-500">Status</p>
+                <p className="font-bold text-slate-900 mt-0.5">{getRefundStatusLabel(refundCaseDetail.data.status)}</p>
+              </div>
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                <p className="text-[10px] uppercase text-slate-500">Provider Status</p>
+                <p className="font-bold text-slate-900 mt-0.5">{refundCaseDetail.data.providerStatus || '—'}</p>
+              </div>
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                <p className="text-[10px] uppercase text-slate-500">Wallet Status</p>
+                <p className="font-bold text-slate-900 mt-0.5">{refundCaseDetail.data.walletStatus || '—'}</p>
+              </div>
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                <p className="text-[10px] uppercase text-slate-500">Amount</p>
+                <p className="font-bold text-slate-900 mt-0.5">
+                  ₹{refundCaseDetail.data.amountPaise ? (refundCaseDetail.data.amountPaise / 100).toFixed(2) : (refundCaseDetail.data.amount || 0)}
+                </p>
+              </div>
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                <p className="text-[10px] uppercase text-slate-500">Provider Refund ID</p>
+                <p className="font-mono text-slate-800 mt-0.5 truncate">{refundCaseDetail.data.providerRefundId || '—'}</p>
+              </div>
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                <p className="text-[10px] uppercase text-slate-500">Review Code</p>
+                <p className="font-mono text-slate-800 mt-0.5">{refundCaseDetail.data.reviewCode || '—'}</p>
+              </div>
+            </div>
+
+            {Array.isArray(refundCaseDetail.data.jobs) && refundCaseDetail.data.jobs.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-xs font-bold text-slate-800">Notification / Webhook Jobs ({refundCaseDetail.data.jobs.length})</p>
+                {refundCaseDetail.data.jobs.map((j: any, i: number) => {
+                  const jid = String(j._id || j.id || i);
+                  return (
+                    <div key={jid} className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                      <span className="truncate">{j.type || j.name || jid} · {j.status || 'PENDING'}</span>
+                      {isSuperAdmin && (
+                        <Button variant="outline" className="h-7 text-[10px] px-2" onClick={async () => {
+                          if (!window.confirm('Retry this webhook/notification job?')) return;
+                          try { await retryAdminRefundJob(jid); alert('Job retry queued.'); }
+                          catch (e: any) { alert(e?.message || 'Retry failed'); }
+                        }}>Retry Job</Button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : null}
+      </Modal>
+
+      <Modal
+        open={createRefundModal.open}
+        onClose={() => setCreateRefundModal({ open: false, sourceId: '', reason: '', saving: false })}
+        title="Create Explicit Refund Case"
+      >
+        <div className="space-y-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Booking / Source ID *</label>
+            <input
+              className="w-full rounded-lg border border-slate-200 p-2 text-sm text-slate-800"
+              value={createRefundModal.sourceId}
+              onChange={e => setCreateRefundModal(prev => ({ ...prev, sourceId: e.target.value }))}
+              placeholder="Enter Booking or Source ID"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Reason *</label>
+            <textarea
+              className="w-full rounded-lg border border-slate-200 p-2 text-sm text-slate-800"
+              rows={3}
+              value={createRefundModal.reason}
+              onChange={e => setCreateRefundModal(prev => ({ ...prev, reason: e.target.value }))}
+              placeholder="Reason for creating refund review case"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setCreateRefundModal({ open: false, sourceId: '', reason: '', saving: false })}>Cancel</Button>
+            <Button variant="primary" disabled={createRefundModal.saving} onClick={async () => {
+              if (!createRefundModal.sourceId.trim() || !createRefundModal.reason.trim()) {
+                alert('Booking/Source ID and reason are required.');
+                return;
+              }
+              try {
+                setCreateRefundModal(prev => ({ ...prev, saving: true }));
+                await createAdminRefund({ sourceType: refundSourceType, sourceId: createRefundModal.sourceId.trim(), reason: createRefundModal.reason.trim() });
+                setCreateRefundModal({ open: false, sourceId: '', reason: '', saving: false });
+                await loadRefunds();
+              } catch (e: any) {
+                alert(e?.message || 'Failed to create refund case');
+                setCreateRefundModal(prev => ({ ...prev, saving: false }));
+              }
+            }}>{createRefundModal.saving ? 'Creating...' : 'Create Case'}</Button>
           </div>
         </div>
       </Modal>

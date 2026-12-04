@@ -472,16 +472,20 @@ export async function apiRequest<T = any>(
       window.dispatchEvent(new CustomEvent('api:ratelimit', { detail: { url: requestUrl } }));
     }
     const retryAfterHeader = Number(res.headers.get('Retry-After'));
+    const waitSeconds = Number.isFinite(retryAfterHeader) && retryAfterHeader > 0 ? retryAfterHeader : 0;
     let serverMsg = '';
     try {
       const errData = await res.json();
       if (errData?.message) serverMsg = errData.message;
     } catch {}
-    const err: any = new Error(serverMsg || 'Server rate limit reached (HTTP 429). Please wait before retrying.');
+    const rateLimitMsg = waitSeconds > 0
+      ? `Too many requests. Try again in ${waitSeconds} seconds.`
+      : (serverMsg || 'Too many requests. Please wait before retrying.');
+    const err: any = new Error(rateLimitMsg);
     err.status = 429;
     err.isRateLimit = true;
-    if (Number.isFinite(retryAfterHeader) && retryAfterHeader > 0) {
-      err.retryAfter = retryAfterHeader;
+    if (waitSeconds > 0) {
+      err.retryAfter = waitSeconds;
     }
     throw err;
   }
@@ -533,27 +537,82 @@ export async function apiRequest<T = any>(
     throw err;
   }
 
+const ADMIN_ERROR_MESSAGES: Record<string, string> = {
+  PERMANENT_EMPLOYMENT_RESTRICTED: 'Permanent employment and salary changes require Super Admin access.',
+  VENUE_TIME_CONFLICT: 'Schedule or assignment conflict detected. Refreshing latest data.',
+  SCHEDULE_WRITE_CONFLICT: 'Schedule or assignment conflict detected. Refreshing latest data.',
+  ASSIGNMENT_STALE: 'Schedule or assignment conflict detected. Refreshing latest data.',
+  COACH_BUFFER_CONFLICT: 'Schedule or assignment conflict detected. Refreshing latest data.',
+  COACH_NOT_ELIGIBLE: 'Schedule or assignment conflict detected. Refreshing latest data.',
+  SESSION_PROTECTED: 'This session is protected by active work and cannot be modified.',
+  SCHEDULE_PROTECTED: 'This schedule is protected by active work and cannot be modified.',
+  VENUE_COACHING_WORK_UNRESOLVED: 'Resolve active coaching work at this venue first.',
+  LEGACY_VENUE_CONFLICT: 'Schedule or assignment conflict detected. Refreshing latest data.',
+  COACH_LEGACY_CONFLICT: 'Coach has active legacy commitments that must be resolved first.',
+  COACH_V4_CONFLICT: 'Resolve active coach commitments first.',
+  V4_PAYROLL_NOT_APPROVABLE: 'Payroll cannot be approved in its current state. Refreshing latest record.',
+  V4_PAYROLL_PAYMENT_MISMATCH: 'Payment amount does not match the approved payroll net amount.',
+  V4_PAYROLL_FINAL: 'Closed payroll runs are final and cannot be modified.',
+  V4_PAYROLL_MONTH_OPEN: 'Payroll month is still open and cannot be finalized yet.',
+  V4_PENALTY_LIMIT_EXCEEDED: 'Proposed penalty exceeds the configured policy limit.',
+  V4_PENALTY_POLICY_REQUIRED: 'A penalty policy must be configured before applying this adjustment.',
+  V4_UNPAID_CALCULATION_MISMATCH: 'Unpaid calculation mismatch detected. Recalculate the payroll run.',
+  V4_WORK_LIMIT: 'Assignment exceeds the configured coach work limit.',
+  V4_WORK_MAXIMUM: 'Assignment exceeds the maximum allowed coaching hours.',
+  V4_HOLIDAY: 'Operation blocked because the selected date is a configured holiday.',
+  SCHEDULING_DISABLED: 'Scheduling workflow is temporarily unavailable.',
+  CHECKOUT_DISABLED: 'Checkout workflow is temporarily unavailable.',
+  V4_ATTENDANCE_DISABLED: 'Attendance workflow is temporarily unavailable.',
+  V4_SWAP_DISABLED: 'Swap & replacement workflow is temporarily unavailable.',
+  V4_FINANCIAL_DISABLED: 'Financial settlement workflow is temporarily unavailable.',
+  V4_PAYROLL_DISABLED: 'Payroll workflow is temporarily unavailable.',
+  V4_WALLET_POLICY_REQUIRED: 'Wallet policy configuration is required before proceeding.',
+  RECURRENCE_CONFIG_INVALID: 'Recurrence configuration is invalid or temporarily unavailable.',
+  V4_GPS_OUTSIDE_VENUE: 'Location coordinates are outside the allowed venue radius.',
+  CHECKOUT_CUTOFF: 'Action blocked because the booking cutoff window has passed.',
+};
+
+function mapAdminErrorMessage(code: any, rawMessage: string): string {
+  const c = typeof code === 'string' ? code.trim().toUpperCase() : '';
+  if (c && ADMIN_ERROR_MESSAGES[c]) {
+    return ADMIN_ERROR_MESSAGES[c];
+  }
+  return String(rawMessage || 'Request failed')
+    .replace(/\b[vV][24]_/g, '')
+    .replace(/\b[vV][24]\s+/g, '');
+}
+
   if (res.status === 403) {
     let msg = 'Access Restricted: Insufficient admin permissions.';
+    let code = '';
     try {
       const errData = await res.json();
+      code = errData?.code || errData?.error?.code || '';
       if (errData?.message) msg = errData.message;
     } catch {}
-    const err: any = new Error(msg);
+    const err: any = new Error(mapAdminErrorMessage(code, msg));
     err.status = 403;
+    err.code = code;
     err.isForbidden = true;
     throw err;
   }
 
   if (!res.ok) {
     let msg = `Server returned HTTP ${res.status}`;
+    let code = '';
     try {
       const errData = await res.json();
+      code = errData?.code || errData?.error?.code || '';
       if (errData?.message) msg = errData.message;
       else if (errData?.error) msg = typeof errData.error === 'string' ? errData.error : errData.error.message || msg;
     } catch {}
-    const err: any = new Error(msg);
+    const err: any = new Error(mapAdminErrorMessage(code, msg));
     err.status = res.status;
+    err.code = code;
+    if (res.status === 429) {
+      const ra = res.headers.get('Retry-After');
+      if (ra) err.retryAfter = Number(ra) || 60;
+    }
     throw err;
   }
 
@@ -572,8 +631,17 @@ export async function apiRequest<T = any>(
   return normalizeData(data) as T;
 }
 
-export const get  = <T = any>(url: string, opts?: RequestInit) =>
-  apiRequest<T>(url, { method: 'GET', ...opts });
+const inFlightGets = new Map<string, Promise<any>>();
+
+export const get = <T = any>(url: string, opts?: RequestInit): Promise<T> => {
+  const existing = inFlightGets.get(url);
+  if (existing) return existing as Promise<T>;
+  const req = apiRequest<T>(url, { method: 'GET', ...opts }).finally(() => {
+    inFlightGets.delete(url);
+  });
+  inFlightGets.set(url, req);
+  return req;
+};
 
 export const post = <T = any>(url: string, body: any, opts?: RequestInit) =>
   apiRequest<T>(url, { method: 'POST', body: JSON.stringify(body), ...opts });

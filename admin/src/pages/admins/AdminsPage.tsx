@@ -9,6 +9,8 @@ import {
   deactivateAdmin,
   reactivateAdmin,
   sendAdminPasswordReset,
+  getAdminPermissionsCatalog,
+  updateAdminAccess,
   extractDataList
 } from '../../api';
 import { useAuth } from '../../contexts/AuthContext';
@@ -16,6 +18,60 @@ import type { AdminUser } from '../../types';
 import { ROLE_LABELS, ROLE_COLORS, ROLE_PERMISSIONS } from '../../types';
 
 const ALL_PAGES = ['dashboard', 'customers', 'coaches', 'bookings', 'payments', 'ratings', 'sports', 'admins'];
+
+const DEFAULT_PERM_CATALOG: Array<{ key: string; label: string }> = [
+  { key: 'dashboard', label: 'Dashboard' },
+  { key: 'v4_operations_read', label: 'Operations Summary' },
+  { key: 'customers', label: 'Customers (View)' },
+  { key: 'customers_write', label: 'Customers (Edit)' },
+  { key: 'customers_delete', label: 'Customers (Delete)' },
+  { key: 'coaches', label: 'Coaches (View)' },
+  { key: 'coaches_write', label: 'Coaches (Edit)' },
+  { key: 'private_kyc', label: 'Private KYC Documents' },
+  { key: 'coach_kyc_review', label: 'Coach KYC Review' },
+  { key: 'coach_suspend', label: 'Suspend Coach' },
+  { key: 'coach_delete', label: 'Delete Coach' },
+  { key: 'v4_base_read', label: 'Base Location (View)' },
+  { key: 'v4_base_review', label: 'Base Location (Review)' },
+  { key: 'v4_employment_read', label: 'Employment (View)' },
+  { key: 'v4_employment_temporary_write', label: 'Employment (Temporary Edit)' },
+  { key: 'v4_leave_read', label: 'Leave Requests (View)' },
+  { key: 'v4_leave_review', label: 'Leave Requests (Review)' },
+  { key: 'bookings', label: 'Bookings (View)' },
+  { key: 'bookings_write', label: 'Bookings (Edit)' },
+  { key: 'v4_bookings_read', label: 'Prepaid Bookings (View)' },
+  { key: 'v4_sessions_read', label: 'Coaching Sessions (View)' },
+  { key: 'v4_calendar_read', label: 'Coaching Calendar (View)' },
+  { key: 'v4_attendance_read', label: 'Attendance (View)' },
+  { key: 'v4_no_shows_read', label: 'No-Show Claims (View)' },
+  { key: 'payments', label: 'Payments (View)' },
+  { key: 'payments_write', label: 'Payments (Edit)' },
+  { key: 'withdrawals', label: 'Withdrawals (View)' },
+  { key: 'withdrawals_write', label: 'Withdrawals (Approve/Reject)' },
+  { key: 'v4_swaps_read', label: 'Coach Swaps (View)' },
+  { key: 'v4_replacements_write', label: 'Swap Replacements (Assign)' },
+  { key: 'v4_cancellations_read', label: 'Cancellations (View)' },
+  { key: 'v4_disputes_read', label: 'Disputes (View)' },
+  { key: 'v4_checkout_read', label: 'Checkout Reconciliation (View)' },
+  { key: 'v4_refunds_read', label: 'Refunds (View)' },
+  { key: 'v4_earnings_read', label: 'Earnings (View)' },
+  { key: 'v4_payroll_read', label: 'Payroll (View)' },
+  { key: 'v4_payroll_prepare', label: 'Payroll (Prepare)' },
+  { key: 'v4_payroll_payment_record', label: 'Payroll (Record Payment)' },
+  { key: 'ratings', label: 'Ratings (View)' },
+  { key: 'ratings_write', label: 'Ratings (Edit)' },
+  { key: 'sports', label: 'Sports, Tournaments & Community (View)' },
+  { key: 'sports_write', label: 'Sports, Tournaments & Community (Edit)' },
+  { key: 'v4_venues_read', label: 'Venues (View)' },
+  { key: 'v4_venues_write', label: 'Venues (Edit)' },
+  { key: 'v4_schedules_write', label: 'Venue Schedules (Edit)' },
+  { key: 'v4_pricing_write', label: 'Schedule Pricing (Edit)' },
+  { key: 'v4_assignments_write', label: 'Coach Assignments (Edit)' },
+  { key: 'banners', label: 'Banners (View)' },
+  { key: 'banners_write', label: 'Banners (Edit)' },
+  { key: 'notifications', label: 'Notifications (View)' },
+  { key: 'notifications_write', label: 'Notifications (Send)' },
+];
 
 const normalizeAdmin = (raw: any): AdminUser => {
   const id = String(raw?._id || raw?.id || '');
@@ -140,20 +196,25 @@ function AdminFormModal({
   onSave,
   submitting,
   serverError,
-  onClearServerError
+  onClearServerError,
+  permCatalog
 }: {
   admin: AdminUser | null;
   open: boolean;
   onClose: () => void;
-  onSave: (data: { firstName: string; lastName: string; email: string }) => void;
+  onSave: (data: { firstName: string; lastName: string; email: string; permissionMode?: string; rolePreset?: string; permissions?: string[] }) => void;
   submitting: boolean;
   serverError?: string;
   onClearServerError?: () => void;
+  permCatalog: Array<{ key: string; label: string }>;
 }) {
   const isEdit = !!admin;
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [email, setEmail] = useState('');
+  const [permissionMode, setPermissionMode] = useState<'legacy_default' | 'role_preset' | 'custom'>('legacy_default');
+  const [rolePreset, setRolePreset] = useState('admin');
+  const [selectedPerms, setSelectedPerms] = useState<string[]>([]);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -161,6 +222,10 @@ function AdminFormModal({
     setFirstName(admin?.firstName || '');
     setLastName(admin?.lastName || '');
     setEmail(admin?.email || '');
+    const mode = (admin as any)?.permissionMode;
+    setPermissionMode(mode === 'role_preset' || mode === 'custom' ? mode : 'legacy_default');
+    setRolePreset((admin as any)?.rolePreset || admin?.role || 'admin');
+    setSelectedPerms(Array.isArray(admin?.permissions) ? admin.permissions : []);
     setError('');
   }, [admin, open]);
 
@@ -179,7 +244,14 @@ function AdminFormModal({
         setError('At least one name (first name or last name) is required.');
         return;
       }
-      onSave({ firstName: f, lastName: l, email: em });
+      onSave({
+        firstName: f,
+        lastName: l,
+        email: em,
+        permissionMode,
+        ...(permissionMode === 'role_preset' ? { rolePreset } : {}),
+        ...(permissionMode === 'custom' ? { permissions: selectedPerms } : {}),
+      });
       return;
     }
 
@@ -191,11 +263,18 @@ function AdminFormModal({
       setError('Please enter a valid email address.');
       return;
     }
-    onSave({ firstName: f, lastName: l, email: em });
+    onSave({
+      firstName: f,
+      lastName: l,
+      email: em,
+      permissionMode,
+      ...(permissionMode === 'role_preset' ? { rolePreset } : {}),
+      ...(permissionMode === 'custom' ? { permissions: selectedPerms } : {}),
+    });
   };
 
   return (
-    <Modal open={open} onClose={onClose} title={isEdit ? 'Edit Admin Name' : 'Invite Admin'} size="md">
+    <Modal open={open} onClose={onClose} title={isEdit ? 'Edit Admin & Permissions' : 'Invite Admin'} size="md">
       <div className="space-y-4">
         {!isEdit && (
           <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl p-3">
@@ -207,13 +286,13 @@ function AdminFormModal({
           <Input
             label="First Name *"
             value={firstName}
-            onChange={e => { setFirstName(e.target.value); setError(''); }}
+            onChange={e => { setFirstName(e.target.value); clearErr(); }}
             placeholder="Ravi"
           />
           <Input
             label="Last Name *"
             value={lastName}
-            onChange={e => { setLastName(e.target.value); setError(''); }}
+            onChange={e => { setLastName(e.target.value); clearErr(); }}
             placeholder="Kumar"
           />
         </div>
@@ -223,9 +302,55 @@ function AdminFormModal({
           type="email"
           value={email}
           disabled={isEdit}
-          onChange={e => { setEmail(e.target.value); setError(''); }}
+          onChange={e => { setEmail(e.target.value); clearErr(); }}
           placeholder="admin@example.com"
         />
+
+        <div>
+          <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">Permission Mode</label>
+          <select
+            className="input-field"
+            value={permissionMode}
+            onChange={e => setPermissionMode(e.target.value as 'legacy_default' | 'role_preset' | 'custom')}
+          >
+            <option value="legacy_default">Legacy Default</option>
+            <option value="role_preset">Role Preset</option>
+            <option value="custom">Custom Grants</option>
+          </select>
+        </div>
+
+        {permissionMode === 'role_preset' && (
+          <div>
+            <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">Role Preset</label>
+            <select className="input-field" value={rolePreset} onChange={e => setRolePreset(e.target.value)}>
+              {Object.entries(ROLE_LABELS).filter(([k]) => k !== 'super_admin').map(([k, label]) => (
+                <option key={k} value={k}>{label}</option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {permissionMode === 'custom' && (
+          <div>
+            <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1.5">Custom Permissions</label>
+            <div className="grid grid-cols-2 gap-1.5 max-h-44 overflow-y-auto border border-slate-200 rounded-xl p-2.5 bg-slate-50">
+              {permCatalog.map(item => {
+                const checked = selectedPerms.includes(item.key);
+                return (
+                  <label key={item.key} className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => setSelectedPerms(prev => checked ? prev.filter(p => p !== item.key) : [...prev, item.key])}
+                      className="rounded border-slate-300 text-[#F05A22]"
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {(error || serverError) && (
           <p className="text-xs text-rose-600 bg-rose-50 border border-rose-200 rounded-lg p-2.5">{error || serverError}</p>
@@ -256,6 +381,40 @@ export default function AdminsPage() {
   const [cooldowns, setCooldowns] = useState<Record<string, number>>({});
   const [deactivateTarget, setDeactivateTarget] = useState<AdminUser | null>(null);
   const [bannerMsg, setBannerMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [permCatalog, setPermCatalog] = useState<Array<{ key: string; label: string }>>(DEFAULT_PERM_CATALOG);
+
+  useEffect(() => {
+    getAdminPermissionsCatalog()
+      .then((res: any) => {
+        const d = res?.data ?? res;
+        let raw: any[] = [];
+        if (Array.isArray(d)) raw = d;
+        else if (Array.isArray(d?.modules)) {
+          for (const m of d.modules) {
+            if (Array.isArray(m?.permissions)) raw.push(...m.permissions);
+          }
+        }
+        else if (Array.isArray(d?.permissions)) raw = d.permissions;
+        else if (Array.isArray(d?.catalog)) raw = d.catalog;
+        else if (Array.isArray(d?.grants)) raw = d.grants;
+        else if (d && typeof d === 'object') {
+          const extracted = extractDataList(res);
+          if (extracted.length > 0) raw = extracted;
+          else raw = Object.entries(d).filter(([, v]) => typeof v === 'string' || typeof v === 'object').map(([k, v]: any) => ({ key: k, label: typeof v === 'string' ? v : (v?.label || k) }));
+        }
+        if (raw.length > 0) {
+          const items = raw.map((item: any) => {
+            const key = typeof item === 'string' ? item : String(item.key || item.name || item.id || '');
+            const defaultMatch = DEFAULT_PERM_CATALOG.find(x => x.key === key);
+            const rawLabel = defaultMatch ? defaultMatch.label : (typeof item === 'string' ? item : String(item.label || item.name || key));
+            const cleanLabel = rawLabel.replace(/\b[vV][24][_\s]*/g, '').replace(/_/g, ' ').trim();
+            return { key, label: cleanLabel || key };
+          }).filter(x => x.key);
+          if (items.length > 0) setPermCatalog(items);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     const hasActive = Object.values(cooldowns).some(v => v > 0);
@@ -324,23 +483,61 @@ export default function AdminsPage() {
 
   const { page, setPage, pageSize, setPageSize, totalItems, totalPages, paginatedItems, startIdx, endIdx } = usePagination(filtered, 10);
 
-  const handleSave = async (form: { firstName: string; lastName: string; email: string }) => {
+  const handleSave = async (form: { firstName: string; lastName: string; email: string; permissionMode?: string; rolePreset?: string; permissions?: string[] }) => {
     if (submitting) return;
     setSubmitting(true);
     setFormError('');
     setBannerMsg(null);
     try {
+      const hasAccessUpdate = form.permissionMode && form.permissionMode !== 'legacy_default';
+      const accessPayload = hasAccessUpdate ? {
+        role: form.rolePreset || editA?.role || 'admin',
+        permissions: form.permissionMode === 'custom' ? (form.permissions || []) : null,
+      } : null;
+
       if (editA) {
         const res = await updateAdmin(editA.id, { firstName: form.firstName, lastName: form.lastName });
-        const updated = res?.data ? normalizeAdmin(res.data) : null;
+        let updated = res?.data ? normalizeAdmin(res.data) : null;
+        if (accessPayload) {
+          try {
+            const pRes: any = await updateAdminAccess(editA.id, accessPayload);
+            if (pRes?.data) updated = normalizeAdmin(pRes.data);
+          } catch (permErr: any) {
+            setBannerMsg({ type: 'error', text: permErr?.message || 'Name saved, but access update failed.' });
+          }
+        }
         if (updated?.id) {
-          setAdmins(prev => prev.map(a => (a.id === editA.id ? updated : a)));
+          setAdmins(prev => prev.map(a => (a.id === editA.id ? updated! : a)));
         } else {
           await load();
         }
-        setBannerMsg({ type: 'success', text: `Updated name for ${form.firstName} ${form.lastName}.` });
+        if (!accessPayload) {
+          setBannerMsg({ type: 'success', text: `Updated ${form.firstName} ${form.lastName}.` });
+        }
       } else {
-        const res = await createAdmin({ firstName: form.firstName, lastName: form.lastName, email: form.email });
+        const inviteBody: any = {
+          firstName: form.firstName,
+          lastName: form.lastName,
+          email: form.email,
+          ...(accessPayload ? {
+            role: accessPayload.role,
+            ...(accessPayload.permissions ? { permissions: accessPayload.permissions } : {})
+          } : {}),
+        };
+        let res: any;
+        try {
+          res = await createAdmin(inviteBody);
+        } catch (createErr: any) {
+          if (createErr?.status === 400 && accessPayload) {
+            res = await createAdmin({ firstName: form.firstName, lastName: form.lastName, email: form.email });
+            const cid = res?.data?._id || res?.data?.id;
+            if (cid) {
+              await updateAdminAccess(String(cid), accessPayload).catch(() => {});
+            }
+          } else {
+            throw createErr;
+          }
+        }
         const created = res?.data ? normalizeAdmin(res.data) : null;
         if (created?.id) {
           setAdmins(prev => [created, ...prev.filter(a => a.id !== created.id)]);
@@ -619,6 +816,7 @@ export default function AdminsPage() {
         submitting={submitting}
         serverError={formError}
         onClearServerError={() => setFormError('')}
+        permCatalog={permCatalog}
       />
       <ConfirmDialog
         open={!!deactivateTarget}

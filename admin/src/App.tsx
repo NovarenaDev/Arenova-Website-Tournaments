@@ -38,16 +38,19 @@ export default function App() {
               <Route path="/enquiries" element={<EnquiriesPage />} />
             </Route>
 
-            <Route element={<ProtectedRoute permission="coaches" />}>
+            <Route element={<ProtectedRoute permissions={['coaches', 'v4_base_read', 'v4_employment_read', 'v4_leave_read', 'v4_payroll_read']} />}>
               <Route path="/coaches" element={<CoachesPage />} />
             </Route>
 
-            <Route element={<ProtectedRoute permission="bookings" />}>
+            <Route element={<ProtectedRoute permissions={['bookings', 'v4_bookings_read', 'v4_sessions_read', 'v4_calendar_read', 'v4_attendance_read', 'v4_no_shows_read']} />}>
               <Route path="/bookings" element={<BookingsPage />} />
             </Route>
 
             <Route element={<ProtectedRoute permission="payments" />}>
               <Route path="/payments" element={<PaymentsPage />} />
+            </Route>
+
+            <Route element={<ProtectedRoute permissions={['payments', 'withdrawals', 'disputes', 'v4_swaps_read', 'v4_disputes_read', 'v4_refunds_read', 'v4_checkout_read', 'v4_earnings_read']} />}>
               <Route path="/settlements" element={<SettlementsPage />} />
               <Route path="/disputes" element={<SettlementsPage />} />
               <Route path="/withdrawals" element={<SettlementsPage />} />
@@ -58,16 +61,22 @@ export default function App() {
               <Route path="/ratings" element={<RatingsPage />} />
             </Route>
 
+            <Route element={<ProtectedRoute permissions={['tournaments', 'sports']} />}>
+              <Route path="/tournaments"   element={<TournamentsPage />} />
+            </Route>
+
             <Route element={<ProtectedRoute permission="sports" />}>
               <Route path="/sports"        element={<SportsPage />} />
-              <Route path="/tournaments"   element={<TournamentsPage />} />
               <Route path="/banners"       element={<BannersPage />} />
               <Route path="/notifications" element={<NotificationsPage />} />
               <Route path="/community"     element={<CommunityPage />} />
+            </Route>
+
+            <Route element={<ProtectedRoute permissions={['sports', 'v4_venues_read']} />}>
               <Route path="/venues"        element={<VenuesPage />} />
             </Route>
 
-            <Route element={<ProtectedRoute permission="admins" />}>
+            <Route element={<ProtectedRoute superAdminOnly />}>
               <Route path="/admins" element={<AdminsPage />} />
             </Route>
 
