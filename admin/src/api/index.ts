@@ -185,6 +185,22 @@ export const createVenueScheduleV2 = (id: string, data: any) =>
   post(`/admin/v2/venues/${id}/schedules`, data);
 export const updateVenueScheduleV2 = (venueId: string, scheduleId: string, data: any) =>
   patch(`/admin/v2/venues/${venueId}/schedules/${scheduleId}`, data);
+export const getVenueCourtsV2 = (venueId: string, params: Record<string, any> = {}) => {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== '') q.append(k, String(v));
+  }
+  const qs = q.toString();
+  return get(`/admin/v2/venues/${venueId}/courts${qs ? '?' + qs : ''}`);
+};
+export const getVenueCourtDetailV2 = (venueId: string, courtId: string) =>
+  get(`/admin/v2/venues/${venueId}/courts/${courtId}`);
+export const createVenueCourtV2 = (venueId: string, data: { name: string; sport: string; active?: boolean }) =>
+  post(`/admin/v2/venues/${venueId}/courts`, data);
+export const updateVenueCourtV2 = (venueId: string, courtId: string, data: { name?: string; sport?: string; active?: boolean }) =>
+  put(`/admin/v2/venues/${venueId}/courts/${courtId}`, data);
+export const deleteVenueCourtV2 = (venueId: string, courtId: string) =>
+  del(`/admin/v2/venues/${venueId}/courts/${courtId}`);
 export const getVenueOccurrencesV2 = (id: string, params: Record<string, any> = {}) => {
   const q = new URLSearchParams(params).toString();
   return get(`/admin/v2/venues/${id}/occurrences${q ? '?' + q : ''}`);

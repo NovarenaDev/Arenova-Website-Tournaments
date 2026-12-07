@@ -29,6 +29,11 @@ export function extractDataList<T = any>(res: any): T[] {
   if (Array.isArray(res.bookings)) return res.bookings;
   if (Array.isArray(res.tournaments)) return res.tournaments;
   if (Array.isArray(res.venues)) return res.venues;
+  if (Array.isArray(res.courts)) return res.courts;
+  if (Array.isArray(res.schedules)) return res.schedules;
+  if (Array.isArray(res.occurrences)) return res.occurrences;
+  if (Array.isArray(res.eligibleCoaches)) return res.eligibleCoaches;
+  if (Array.isArray(res.sessions)) return res.sessions;
   if (Array.isArray(res.sports)) return res.sports;
   if (Array.isArray(res.reviews)) return res.reviews;
   if (Array.isArray(res.posts)) return res.posts;
@@ -51,6 +56,11 @@ export function extractDataList<T = any>(res: any): T[] {
     if (Array.isArray(res.data.bookings)) return res.data.bookings;
     if (Array.isArray(res.data.tournaments)) return res.data.tournaments;
     if (Array.isArray(res.data.venues)) return res.data.venues;
+    if (Array.isArray(res.data.courts)) return res.data.courts;
+    if (Array.isArray(res.data.schedules)) return res.data.schedules;
+    if (Array.isArray(res.data.occurrences)) return res.data.occurrences;
+    if (Array.isArray(res.data.eligibleCoaches)) return res.data.eligibleCoaches;
+    if (Array.isArray(res.data.sessions)) return res.data.sessions;
     if (Array.isArray(res.data.sports)) return res.data.sports;
     if (Array.isArray(res.data.reviews)) return res.data.reviews;
     if (Array.isArray(res.data.posts)) return res.data.posts;
@@ -575,6 +585,9 @@ const ADMIN_ERROR_MESSAGES: Record<string, string> = {
   RECURRENCE_CONFIG_INVALID: 'Recurrence configuration is invalid or temporarily unavailable.',
   V4_GPS_OUTSIDE_VENUE: 'Location coordinates are outside the allowed venue radius.',
   CHECKOUT_CUTOFF: 'Action blocked because the booking cutoff window has passed.',
+  COURT_NAME_EXISTS: 'A court with this name already exists at the venue.',
+  COURT_WORK_PROTECTED: 'This court has upcoming scheduled work and cannot be deleted. You can deactivate it instead.',
+  COURT_HISTORY_PROTECTED: 'This court has historical records and cannot be deleted. You can deactivate it instead.',
 };
 
 function mapAdminErrorMessage(code: any, rawMessage: string): string {
@@ -610,6 +623,20 @@ function mapAdminErrorMessage(code: any, rawMessage: string): string {
       code = errData?.code || errData?.error?.code || '';
       if (errData?.message) msg = errData.message;
       else if (errData?.error) msg = typeof errData.error === 'string' ? errData.error : errData.error.message || msg;
+      if (Array.isArray(errData?.errors) && errData.errors.length > 0) {
+        const details = errData.errors.map((e: any) => {
+          if (typeof e === 'string') return e;
+          const fld = e?.field || e?.path || e?.param || '';
+          const txt = e?.message || e?.msg || e?.issue || '';
+          return fld && txt ? `${fld}: ${txt}` : (txt || fld);
+        }).filter(Boolean).join(', ');
+        if (details && !msg.includes(details)) msg = `${msg}: ${details}`;
+      } else if (errData?.details && typeof errData.details === 'string' && !msg.includes(errData.details)) {
+        msg = `${msg}: ${errData.details}`;
+      } else if (Array.isArray(errData?.details) && errData.details.length > 0) {
+        const details = errData.details.map((e: any) => typeof e === 'string' ? e : (e?.message || e?.field || '')).filter(Boolean).join(', ');
+        if (details && !msg.includes(details)) msg = `${msg}: ${details}`;
+      }
     } catch {}
     const reqId = res.headers.get('X-Request-ID') || res.headers.get('x-request-id') || '';
     if (reqId && typeof window !== 'undefined') {
