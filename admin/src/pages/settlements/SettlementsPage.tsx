@@ -15,7 +15,8 @@ import {
   getAdminRefundsV2, getAdminRefundDetailV2, reconcileAdminRefundV2,
   getAdminDisputesV2, resolveAdminDisputeV2,
   getCheckoutReconciliationV2, refundCheckoutReconciliationV2,
-  getAdminEarningsV2, getSessionSettlementV2, releaseSessionSettlementV2, fundAdminEarningV2, triggerSessionSettlementV2
+  getAdminEarningsV2, getSessionSettlementV2, releaseSessionSettlementV2, fundAdminEarningV2, triggerSessionSettlementV2,
+  getAdminInvoiceDetail, downloadAdminInvoice
 } from '../../api';
 import { DisputeItem, SettlementDetail, RefundItem } from '../../types';
 import {
@@ -1460,7 +1461,27 @@ export default function SettlementsPage() {
       )}
 
       <Modal open={v4DetailModal.open} onClose={() => setV4DetailModal({ open: false, title: '', data: null })} title={v4DetailModal.title}>
-        <StructuredDataView data={v4DetailModal.data} />
+        <div className="space-y-4">
+          <StructuredDataView data={v4DetailModal.data} />
+          {isSuperAdmin && v4DetailModal.data?.invoiceId && (
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
+              <Button variant="outline" className="h-8 text-xs" onClick={async () => {
+                try {
+                  const res: any = await getAdminInvoiceDetail(String(v4DetailModal.data.invoiceId));
+                  setV4DetailModal({ open: true, title: `Original Invoice (${v4DetailModal.data.invoiceId})`, data: res?.data ?? res });
+                } catch (e: any) { alert(e?.message || 'Failed to load original invoice'); }
+              }}>View Original Invoice</Button>
+              <Button variant="primary" className="h-8 text-xs" onClick={async () => {
+                try {
+                  const res: any = await downloadAdminInvoice(String(v4DetailModal.data.invoiceId));
+                  const url = res?.data?.downloadUrl || res?.downloadUrl;
+                  if (url) window.open(url, '_blank', 'noopener,noreferrer');
+                  else alert('Invoice PDF is not ready yet.');
+                } catch (e: any) { alert(e?.message || 'Failed to download invoice'); }
+              }}>Download Invoice PDF</Button>
+            </div>
+          )}
+        </div>
       </Modal>
 
       <Modal open={v4SwapModal.open} onClose={() => setV4SwapModal(prev => ({ ...prev, open: false }))} title="Assign Replacement Coach">

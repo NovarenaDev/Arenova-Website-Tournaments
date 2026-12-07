@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Bell, Send, Users, UserCheck, Sparkles, CheckCircle2, AlertCircle,
   RefreshCw, Trash2, CheckSquare, Smartphone, Megaphone, Shield,
@@ -6,7 +7,7 @@ import {
 } from 'lucide-react';
 import {
   getMyNotifications, broadcastNotification, markNotificationRead,
-  markAllNotificationsRead, deleteNotification, extractDataList
+  markAllNotificationsRead, deleteNotification, getAdminNotificationDeliveries, extractDataList
 } from '../../api';
 import {
   Card, CardHeader, CardTitle, CardContent, Badge, Button,
@@ -85,9 +86,40 @@ const READ_IDS_KEY = 'kridext_admin_read_notifs';
 const READ_ALL_TS_KEY = 'kridext_admin_read_all_ts';
 const DISMISSED_IDS_KEY = 'kridext_admin_dismissed_notifs';
 
+const getAlertRoute = (screen: string, isSuperAdmin: boolean, can: (p: any) => boolean): string | null => {
+  switch (screen) {
+    case 'AdminCoach': return (isSuperAdmin || can('coach_kyc_review') || can('coaches')) ? '/coaches' : null;
+    case 'AdminBaseChange': return (isSuperAdmin || can('v4_base_review') || can('coaches')) ? '/coaches' : null;
+    case 'AdminLeave': return (isSuperAdmin || can('v4_leave_review') || can('coaches')) ? '/coaches' : null;
+    case 'AdminSwap': return (isSuperAdmin || can('v4_replacements_write') || can('payments')) ? '/settlements' : null;
+    case 'AdminWithdrawal': return (isSuperAdmin || can('withdrawals_write') || can('payments')) ? '/settlements' : null;
+    case 'AdminCheckout':
+    case 'AdminRefund':
+    case 'AdminDispute': return isSuperAdmin ? '/settlements' : null;
+    case 'AdminNoShow': return isSuperAdmin ? '/bookings' : null;
+    case 'AdminPayroll': return isSuperAdmin ? '/coaches' : null;
+    case 'AdminOperations': return isSuperAdmin ? '/dashboard' : null;
+    default: return null;
+  }
+};
+
+const formatDeliveryChannel = (val: any, provider: 'SES' | 'Firebase'): string => {
+  if (!val) return '—';
+  const st = typeof val === 'object' ? String(val.status || val.state || '').toUpperCase() : String(val).toUpperCase();
+  if (st === 'ACCEPTED' || st === 'SENT' || st === 'DELIVERED') return `Accepted by ${provider}`;
+  if (st === 'SKIPPED') return 'Skipped';
+  if (st === 'RETRY' || st === 'FAILED') {
+    const att = typeof val === 'object' && val.attempts !== undefined ? ` (${val.attempts} attempts)` : '';
+    const err = typeof val === 'object' && val.errorCode ? ` · ${String(val.errorCode).replace(/\b[vV][24]_/g, '')}` : '';
+    return `${st === 'RETRY' ? 'Retrying' : 'Failed'}${att}${err}`;
+  }
+  return st || '—';
+};
+
 export default function NotificationsPage() {
-  const { admin, can } = useAuth();
-  const canBroadcast = admin?.role === 'super_admin' || can('sports_write');
+  const { admin, can, isSuperAdmin } = useAuth();
+  const navigate = useNavigate();
+  const canBroadcast = isSuperAdmin || can('sports_write') || can('notifications_write');
 
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
@@ -102,9 +134,14 @@ export default function NotificationsPage() {
   }>>([]);
 
   const [notifications, setNotifications] = useState<any[]>([]);
+  const [serverUnreadCount, setServerUnreadCount] = useState<number | null>(null);
   const [loadingInbox, setLoadingInbox] = useState(true);
   const [inboxFilter, setInboxFilter] = useState<'all' | 'unread' | 'read'>('all');
   const [inboxSearch, setInboxSearch] = useState('');
+  const [deliveries, setDeliveries] = useState<any[]>([]);
+  const [loadingDeliveries, setLoadingDeliveries] = useState(false);
+  const [deliveryKind, setDeliveryKind] = useState<'V4_NOTIFY' | 'V4_INVOICE' | 'AUDIT_REPLAY'>('V4_NOTIFY');
+  const [deliveryStatus, setDeliveryStatus] = useState<string>('DONE');
 
   const getLocalReadState = () => {
     try {
@@ -124,7 +161,12 @@ export default function NotificationsPage() {
   const loadInbox = useCallback(async () => {
     try {
       setLoadingInbox(true);
-      const res = await getMyNotifications({ limit: 50 });
+      const res: any = await getMyNotifications({
+        limit: 50,
+        ...(inboxFilter === 'unread' ? { unread: 'true' } : {}),
+      });
+      if (typeof res?.unreadCount === 'number') setServerUnreadCount(res.unreadCount);
+      else if (typeof res?.data?.unreadCount === 'number') setServerUnreadCount(res.data.unreadCount);
       const raw = extractDataList<any>(res);
       const { ids: localReadIds, dismissed: localDismissedIds, allTs } = getLocalReadState();
 
@@ -184,9 +226,31 @@ export default function NotificationsPage() {
     }
   }, []);
 
+  const loadDeliveries = useCallback(async () => {
+    if (!isSuperAdmin) return;
+    setLoadingDeliveries(true);
+    try {
+      const res = await getAdminNotificationDeliveries({
+        kind: deliveryKind,
+        status: deliveryStatus,
+        page: 1,
+        limit: 20,
+      });
+      setDeliveries(extractDataList<any>(res));
+    } catch {
+      setDeliveries([]);
+    } finally {
+      setLoadingDeliveries(false);
+    }
+  }, [isSuperAdmin, deliveryKind, deliveryStatus]);
+
   useEffect(() => {
     loadInbox();
   }, [loadInbox]);
+
+  useEffect(() => {
+    loadDeliveries();
+  }, [loadDeliveries]);
 
   const handleMarkOneRead = async (n: any) => {
     const id = n.id || n._id;
@@ -293,7 +357,7 @@ export default function NotificationsPage() {
     });
   }, [notifications, inboxFilter, inboxSearch]);
 
-  const unreadCount = notifications.filter(n => !n.read).length;
+  const unreadCount = serverUnreadCount ?? notifications.filter(n => !n.read).length;
   const activeTypeMeta = TYPE_OPTIONS.find(t => t.value === type) || TYPE_OPTIONS[0];
   const activeAudienceMeta = AUDIENCE_OPTIONS.find(a => a.value === audience) || AUDIENCE_OPTIONS[0];
 
@@ -369,7 +433,7 @@ export default function NotificationsPage() {
                     Broadcast Push Notification
                   </CardTitle>
                   <p className="text-[11px] text-slate-500 mt-0.5">
-                    Sends an instant push notification via <code className="font-mono text-[10px] bg-slate-100 px-1 py-0.5 rounded">POST /api/admin/notifications/broadcast</code>
+                    Send an instant push notification to Players, Parents, and Coaches
                   </p>
                 </div>
               </div>
@@ -649,7 +713,14 @@ export default function NotificationsPage() {
                 filteredInbox.map(n => (
                   <div
                     key={n.id || n._id}
-                    onClick={() => handleMarkOneRead(n)}
+                    onClick={() => {
+                      handleMarkOneRead(n);
+                      const screen = n?.navigation?.screen;
+                      if (screen) {
+                        const target = getAlertRoute(screen, isSuperAdmin, can);
+                        if (target) navigate(target);
+                      }
+                    }}
                     className={clsx(
                       'p-3 rounded-xl border transition-colors cursor-pointer flex items-start gap-2.5 group',
                       n.read
@@ -689,6 +760,71 @@ export default function NotificationsPage() {
           </Card>
         </div>
       </div>
+
+      {isSuperAdmin && (
+        <Card className="border border-slate-200 shadow-xs">
+          <CardHeader className="border-b border-slate-100 pb-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 w-full">
+              <div>
+                <CardTitle className="text-base font-bold text-slate-900">Notification Delivery Monitor</CardTitle>
+                <p className="text-[11px] text-slate-500 mt-0.5">Track dispatch job status alongside in-app, email, and push delivery</p>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <select
+                  className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 bg-white"
+                  value={deliveryKind}
+                  onChange={e => setDeliveryKind(e.target.value as any)}
+                >
+                  <option value="V4_NOTIFY">Notification Dispatch</option>
+                  <option value="V4_INVOICE">Invoice Delivery</option>
+                  <option value="AUDIT_REPLAY">Audit Replay</option>
+                </select>
+                <select
+                  className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 bg-white"
+                  value={deliveryStatus}
+                  onChange={e => setDeliveryStatus(e.target.value)}
+                >
+                  <option value="PENDING">PENDING</option>
+                  <option value="RUNNING">RUNNING</option>
+                  <option value="DONE">DONE</option>
+                  <option value="REVIEW_REQUIRED">REVIEW_REQUIRED</option>
+                </select>
+                <Button variant="outline" className="h-8 text-xs" onClick={loadDeliveries}>Refresh</Button>
+              </div>
+            </div>
+          </CardHeader>
+          <CardContent className="p-3">
+            {loadingDeliveries ? (
+              <div className="flex justify-center py-8"><RefreshCw className="h-5 w-5 text-[#F05A22] animate-spin" /></div>
+            ) : deliveries.length === 0 ? (
+              <p className="text-xs text-slate-500 py-6 text-center">No delivery jobs match the selected filter.</p>
+            ) : (
+              <div className="space-y-2 max-h-80 overflow-y-auto">
+                {deliveries.map((d: any, idx: number) => {
+                  const id = String(d._id || d.id || idx);
+                  const deliv = d.delivery || {};
+                  return (
+                    <div key={id} className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0">
+                        <p className="font-mono font-semibold text-slate-800 truncate">{id}</p>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          In-App: {deliv.inAppAt ? new Date(deliv.inAppAt).toLocaleString('en-IN') : '—'} · Email: {formatDeliveryChannel(deliv.email, 'SES')} · Push: {formatDeliveryChannel(deliv.push, 'Firebase')}
+                        </p>
+                        {d.nextRunAt && (
+                          <p className="text-[10px] text-amber-700 mt-0.5">Next retry: {new Date(d.nextRunAt).toLocaleString('en-IN')}</p>
+                        )}
+                      </div>
+                      <Badge className={d.status === 'DONE' ? 'badge-green' : d.status === 'REVIEW_REQUIRED' ? 'badge-red' : 'badge-amber'}>
+                        {d.status || 'PENDING'}
+                      </Badge>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       <ConfirmDialog
         open={confirmSendOpen}

@@ -93,6 +93,7 @@ export default function AuditLogsPage() {
   const [outcomeFilter, setOutcomeFilter] = useState('');
   const [actorEmailFilter, setActorEmailFilter] = useState('');
   const [actorIdFilter, setActorIdFilter] = useState('');
+  const [requestIdFilter, setRequestIdFilter] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [page, setPage] = useState(1);
@@ -151,6 +152,7 @@ export default function AuditLogsPage() {
       if (outcomeFilter.trim()) params.outcome = outcomeFilter.trim();
       if (actorEmailFilter.trim()) params.actorEmail = actorEmailFilter.trim();
       if (actorIdFilter.trim()) params.actorId = actorIdFilter.trim();
+      if (requestIdFilter.trim()) params.requestId = requestIdFilter.trim();
       if (startDate.trim()) params.startDate = startDate.trim();
       if (endDate.trim()) params.endDate = endDate.trim();
 
@@ -247,6 +249,7 @@ export default function AuditLogsPage() {
     setOutcomeFilter('');
     setActorEmailFilter('');
     setActorIdFilter('');
+    setRequestIdFilter('');
     setStartDate('');
     setEndDate('');
     setPage(1);
@@ -467,6 +470,26 @@ export default function AuditLogsPage() {
               <option value="SUCCESS">SUCCESS</option>
               <option value="FAILURE">FAILURE</option>
             </select>
+          </div>
+
+          <div className="w-full sm:w-48 flex gap-1">
+            <input
+              type="text"
+              value={requestIdFilter}
+              onChange={(e) => { setRequestIdFilter(e.target.value); setPage(1); }}
+              placeholder="Exact Request ID..."
+              className="h-8 w-full rounded-xl border border-slate-200 bg-white px-2.5 text-[12px] font-mono text-slate-900 focus:outline-none focus:border-[#1d63ff]"
+            />
+            {typeof window !== 'undefined' && (window as any).__lastAdminRequestId && (
+              <button
+                type="button"
+                title="Use last X-Request-ID"
+                onClick={() => { setRequestIdFilter(String((window as any).__lastAdminRequestId)); setPage(1); }}
+                className="h-8 px-2 rounded-xl border border-slate-200 bg-white text-[10px] font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap cursor-pointer"
+              >
+                Last
+              </button>
+            )}
           </div>
 
           <div className="relative w-full sm:w-48">

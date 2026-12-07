@@ -394,6 +394,40 @@ export const markAllNotificationsRead = () =>
 export const deleteNotification = (id: string) =>
   del(`/admin/notifications/${id}`).catch(() => ({ success: false }));
 
+export const updateAdminDeviceToken = (fcmToken: string | null) =>
+  put('/admin/notifications/device-token', { fcmToken });
+
+export const getAdminNotificationDeliveries = (params: Record<string, any> = {}) => {
+  const q = new URLSearchParams();
+  for (const [key, val] of Object.entries(params)) {
+    if (val !== undefined && val !== null && val !== '') {
+      q.append(key, String(val).trim());
+    }
+  }
+  const qs = q.toString();
+  return get(`/admin/notification-deliveries${qs ? '?' + qs : ''}`);
+};
+
+export const getAdminInvoices = (params: Record<string, any> = {}) => {
+  const q = new URLSearchParams();
+  for (const [key, val] of Object.entries(params)) {
+    if (val !== undefined && val !== null && val !== '') {
+      q.append(key, String(val).trim());
+    }
+  }
+  const qs = q.toString();
+  return get(`/admin/invoices${qs ? '?' + qs : ''}`);
+};
+
+export const getAdminInvoiceDetail = (id: string) =>
+  get(`/admin/invoices/${id}`);
+
+export const downloadAdminInvoice = (id: string) =>
+  get(`/admin/invoices/${id}/download`);
+
+export const retryAdminInvoiceByBooking = (bookingId: string) =>
+  post(`/admin/invoices/bookings/${bookingId}/retry`, {});
+
 export const getMediaSignedUrl = (key: string) =>
   get(`/media/signed-url?key=${encodeURIComponent(key)}`);
 

@@ -20,7 +20,11 @@ import {
   getAdminBookingDetailV2,
   verifySessionAttendanceV2,
   verifySessionCompleteV2,
-  getSessionAttendanceV2
+  getSessionAttendanceV2,
+  getAdminInvoices,
+  getAdminInvoiceDetail,
+  downloadAdminInvoice,
+  retryAdminInvoiceByBooking
 } from '../../api';
 import { useAuth } from '../../contexts/AuthContext';
 import type { Booking, BookingStatus } from '../../types';
@@ -152,10 +156,12 @@ export default function BookingsPage() {
   const [loading, setLoading]   = useState(true);
   const [search, setSearch]     = useState('');
   const [filter, setFilter]     = useState<BookingStatus | 'All'>('All');
-  const [viewTab, setViewTab]   = useState<'bookings' | 'prepaid' | 'calendar' | 'reviews' | 'noshows' | 'completions'>('bookings');
+  const [viewTab, setViewTab]   = useState<'bookings' | 'prepaid' | 'calendar' | 'reviews' | 'noshows' | 'completions' | 'invoices'>('bookings');
   const [v2Sessions, setV2Sessions] = useState<any[]>([]);
   const [v2Loading, setV2Loading]   = useState(false);
   const [v2Bookings, setV2Bookings] = useState<any[]>([]);
+  const [v2Invoices, setV2Invoices] = useState<any[]>([]);
+  const [invoiceBookingId, setInvoiceBookingId] = useState('');
   const [v2Reviews, setV2Reviews]   = useState<any[]>([]);
   const [v2NoShows, setV2NoShows]   = useState<any[]>([]);
   const [v2Completions, setV2Completions] = useState<any[]>([]);
@@ -175,12 +181,19 @@ export default function BookingsPage() {
     }
   }, []);
 
-  const loadV2Tab = useCallback(async (tab: 'prepaid' | 'reviews' | 'noshows' | 'completions') => {
+  const loadV2Tab = useCallback(async (tab: 'prepaid' | 'reviews' | 'noshows' | 'completions' | 'invoices') => {
     try {
       setV2TabLoading(true);
       if (tab === 'prepaid') {
         const res = await getAdminBookingsV2({ limit: 100 });
         setV2Bookings(extractDataList(res));
+      } else if (tab === 'invoices') {
+        const res = await getAdminInvoices({
+          page: 1,
+          limit: 20,
+          ...(invoiceBookingId.trim() ? { bookingId: invoiceBookingId.trim() } : {}),
+        });
+        setV2Invoices(extractDataList(res));
       } else if (tab === 'reviews') {
         const res = await getAdminSessionReviewsV2({ limit: 100 });
         setV2Reviews(extractDataList(res));
@@ -193,17 +206,18 @@ export default function BookingsPage() {
       }
     } catch {
       if (tab === 'prepaid') setV2Bookings([]);
+      else if (tab === 'invoices') setV2Invoices([]);
       else if (tab === 'reviews') setV2Reviews([]);
       else if (tab === 'noshows') setV2NoShows([]);
       else setV2Completions([]);
     } finally {
       setV2TabLoading(false);
     }
-  }, []);
+  }, [invoiceBookingId]);
 
   useEffect(() => {
     if (viewTab === 'calendar') loadV2Sessions();
-    else if (viewTab === 'prepaid' || viewTab === 'reviews' || viewTab === 'noshows' || viewTab === 'completions') loadV2Tab(viewTab);
+    else if (viewTab === 'prepaid' || viewTab === 'reviews' || viewTab === 'noshows' || viewTab === 'completions' || viewTab === 'invoices') loadV2Tab(viewTab);
   }, [viewTab, loadV2Sessions, loadV2Tab]);
 
   const load = useCallback(async () => {
@@ -357,9 +371,85 @@ export default function BookingsPage() {
         <FilterPill label="Session Reviews" active={viewTab === 'reviews'} onClick={() => setViewTab('reviews')} />
         <FilterPill label="No-Show Claims" active={viewTab === 'noshows'} onClick={() => setViewTab('noshows')} />
         <FilterPill label="Completions" active={viewTab === 'completions'} onClick={() => setViewTab('completions')} />
+        {isSuperAdmin && (
+          <FilterPill label="Coaching Invoices" active={viewTab === 'invoices'} onClick={() => setViewTab('invoices')} />
+        )}
       </div>
 
-      {viewTab === 'prepaid' ? (
+      {viewTab === 'invoices' && isSuperAdmin ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Coaching Invoices ({v2Invoices.length})</CardTitle>
+            <div className="flex items-center gap-2 flex-wrap">
+              <SearchBar value={invoiceBookingId} onChange={setInvoiceBookingId} placeholder="Filter by Booking ID..." />
+              <Button variant="outline" className="h-8 text-xs" onClick={() => loadV2Tab('invoices')}>Refresh</Button>
+            </div>
+          </CardHeader>
+          <CardContent className="px-0 pb-0">
+            {v2TabLoading ? (
+              <TableSkeleton rows={5} cols={6} />
+            ) : v2Invoices.length === 0 ? (
+              <EmptyState icon={<CalendarDays className="h-8 w-8 text-slate-300" />} title="No invoices found" />
+            ) : (
+              <Table>
+                <Thead>
+                  <Tr>
+                    <Th>Invoice ID</Th>
+                    <Th>Booking ID</Th>
+                    <Th>Amount</Th>
+                    <Th>Status</Th>
+                    <Th>Created</Th>
+                    <Th>Actions</Th>
+                  </Tr>
+                </Thead>
+                <Tbody>
+                  {v2Invoices.map((inv: any, idx: number) => {
+                    const invId = String(inv._id || inv.id || idx);
+                    const bId = String(inv.bookingId || '');
+                    const amt = inv.totalAmountPaise ? `₹${(inv.totalAmountPaise / 100).toFixed(2)}` : inv.amountPaise ? `₹${(inv.amountPaise / 100).toFixed(2)}` : inv.totalAmount ? `₹${inv.totalAmount}` : '—';
+                    const st = String(inv.status || 'DONE').toUpperCase();
+                    return (
+                      <Tr key={invId}>
+                        <Td className="font-mono text-xs text-slate-700">{inv.invoiceNumber || invId}</Td>
+                        <Td className="font-mono text-xs text-slate-600">{bId || '—'}</Td>
+                        <Td className="text-xs font-semibold text-slate-900">{amt}</Td>
+                        <Td><Badge className={st === 'DONE' || st === 'ISSUED' ? 'badge-green' : st === 'REVIEW_REQUIRED' || st === 'FAILED' ? 'badge-red' : 'badge-amber'}>{st}</Badge></Td>
+                        <Td className="text-xs text-slate-500">{inv.createdAt ? new Date(inv.createdAt).toLocaleDateString('en-IN') : '—'}</Td>
+                        <Td>
+                          <div className="flex gap-1.5 flex-wrap">
+                            <Button variant="outline" className="h-7 text-[10px] px-2" onClick={async () => {
+                              try {
+                                const res: any = await getAdminInvoiceDetail(invId);
+                                setDetailModal({ open: true, title: `Invoice Detail (${invId})`, data: res?.data ?? res });
+                              } catch (e: any) { alert(e?.message || 'Failed to load invoice'); }
+                            }}>Detail</Button>
+                            <Button variant="primary" className="h-7 text-[10px] px-2" onClick={async () => {
+                              try {
+                                const res: any = await downloadAdminInvoice(invId);
+                                const url = res?.data?.downloadUrl || res?.downloadUrl;
+                                if (url) window.open(url, '_blank', 'noopener,noreferrer');
+                                else alert('Invoice PDF is not ready yet.');
+                              } catch (e: any) { alert(e?.message || 'Unable to download invoice'); }
+                            }}>Download PDF</Button>
+                            {bId && (
+                              <Button variant="outline" className="h-7 text-[10px] px-2" onClick={async () => {
+                                try {
+                                  await retryAdminInvoiceByBooking(bId);
+                                  await loadV2Tab('invoices');
+                                } catch (e: any) { alert(e?.message || 'Retry failed'); }
+                              }}>Retry</Button>
+                            )}
+                          </div>
+                        </Td>
+                      </Tr>
+                    );
+                  })}
+                </Tbody>
+              </Table>
+            )}
+          </CardContent>
+        </Card>
+      ) : viewTab === 'prepaid' ? (
         <Card>
           <CardHeader>
             <CardTitle>Prepaid Bookings ({v2Bookings.length})</CardTitle>

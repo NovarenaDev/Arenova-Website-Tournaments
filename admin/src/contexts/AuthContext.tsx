@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 import type { AdminUser, Permission, AdminRole } from '../types';
 import { ROLE_PERMISSIONS } from '../types';
-import { adminLogin, adminGetMe } from '../api';
+import { adminLogin, adminGetMe, updateAdminDeviceToken } from '../api';
 import { setAdminToken, getAdminToken } from '../api/client';
 
 interface AuthContextType {
@@ -44,6 +44,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   const logout = () => {
+    if (localStorage.getItem(TOKEN_KEY)) {
+      updateAdminDeviceToken(null).catch(() => {});
+    }
     setAdmin(null);
     setAdminToken(null);
     localStorage.removeItem(TOKEN_KEY);

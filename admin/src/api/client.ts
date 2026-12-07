@@ -466,6 +466,11 @@ export async function apiRequest<T = any>(
     throw new Error('Network connection issue. Please check your internet connection.');
   }
 
+  const reqId = res.headers.get('X-Request-ID') || res.headers.get('x-request-id') || '';
+  if (reqId && typeof window !== 'undefined') {
+    (window as any).__lastAdminRequestId = reqId;
+  }
+
   if (res.status === 429) {
     console.warn(`[Rate Limit (HTTP 429)] ${requestUrl}: Server rate limit active.`);
     if (typeof window !== 'undefined') {
@@ -606,9 +611,15 @@ function mapAdminErrorMessage(code: any, rawMessage: string): string {
       if (errData?.message) msg = errData.message;
       else if (errData?.error) msg = typeof errData.error === 'string' ? errData.error : errData.error.message || msg;
     } catch {}
+    const reqId = res.headers.get('X-Request-ID') || res.headers.get('x-request-id') || '';
+    if (reqId && typeof window !== 'undefined') {
+      (window as any).__lastAdminRequestId = reqId;
+    }
     const err: any = new Error(mapAdminErrorMessage(code, msg));
     err.status = res.status;
     err.code = code;
+    if (reqId) err.requestId = reqId;
+
     if (res.status === 429) {
       const ra = res.headers.get('Retry-After');
       if (ra) err.retryAfter = Number(ra) || 60;
