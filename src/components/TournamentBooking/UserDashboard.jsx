@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../../utils/api';
 import { completeUserProfile } from '../../utils/auth';
+import { isTournamentClosed } from './TournamentList';
 
 export default function UserDashboard({
   authObj,
@@ -28,6 +29,8 @@ export default function UserDashboard({
   const [downloadingInvoiceId, setDownloadingInvoiceId] = useState(null);
   const [invoiceError, setInvoiceError] = useState('');
   const [registrationsError, setRegistrationsError] = useState('');
+  const [openTournamentIds, setOpenTournamentIds] = useState(new Set());
+  const [tournamentsLoaded, setTournamentsLoaded] = useState(false);
   const clearedStorageKey = `arenova_cleared_pending_${authObj?.user?._id || authObj?.user?.id || 'guest'}`;
   const [clearedPendingIds, setClearedPendingIds] = useState(() => {
     try {
@@ -61,6 +64,12 @@ export default function UserDashboard({
   const confirmedRegistrations = registrations.filter((reg) => isRegistrationPaid(reg));
   const pendingRegistrations = registrations.filter((reg) => {
     if (isRegistrationPaid(reg)) return false;
+    const regStatus = String(reg?.status || '').toUpperCase().trim();
+    if (['CANCELLED', 'CANCELED', 'EXPIRED', 'REJECTED'].includes(regStatus)) return false;
+    if (isTournamentClosed(reg.tournament)) return false;
+    if (tournamentsLoaded && (!reg.resolvedTournamentId || !openTournamentIds.has(String(reg.resolvedTournamentId)))) {
+      return false;
+    }
     const id = String(reg._id || reg.id || '');
     return !id || !clearedSet.has(id);
   });
@@ -106,19 +115,35 @@ export default function UserDashboard({
       const rawList = res?.data || res || [];
       const list = Array.isArray(rawList) ? rawList : [];
 
-      const tournamentsRes = await api.getTournaments().catch(() => ({ data: [] }));
-      const rawTournaments =
-        tournamentsRes?.data?.tournaments ||
-        tournamentsRes?.data?.data ||
-        tournamentsRes?.tournaments ||
-        (Array.isArray(tournamentsRes?.data) ? tournamentsRes.data : null) ||
-        (Array.isArray(tournamentsRes) ? tournamentsRes : []);
-      const allTournaments = Array.isArray(rawTournaments) ? rawTournaments : [];
+      let allTournaments = [];
+      let loadedTournaments = false;
+      try {
+        const tournamentsRes = await api.getTournaments();
+        const rawTournaments =
+          tournamentsRes?.data?.tournaments ||
+          tournamentsRes?.data?.data ||
+          tournamentsRes?.tournaments ||
+          (Array.isArray(tournamentsRes?.data) ? tournamentsRes.data : null) ||
+          (Array.isArray(tournamentsRes) ? tournamentsRes : []);
+        allTournaments = Array.isArray(rawTournaments) ? rawTournaments : [];
+        loadedTournaments = true;
+      } catch {
+        allTournaments = [];
+      }
       const tMap = {};
+      const nextOpenIds = new Set();
       allTournaments.forEach(t => {
         if (t._id) tMap[String(t._id)] = t;
         if (t.id) tMap[String(t.id)] = t;
+        if (!isTournamentClosed(t)) {
+          if (t._id) nextOpenIds.add(String(t._id));
+          if (t.id) nextOpenIds.add(String(t.id));
+        }
       });
+      if (loadedTournaments) {
+        setOpenTournamentIds(nextOpenIds);
+        setTournamentsLoaded(true);
+      }
 
       const enriched = list.map(reg => {
         const rawTourneyObj = typeof reg.tournament === 'object' && reg.tournament !== null ? reg.tournament : null;
@@ -178,10 +203,17 @@ export default function UserDashboard({
             mappedTourney?.endDate ||
             reg.endDate ||
             '',
+          registrationEndDate:
+            rawTourneyObj?.registrationEndDate ||
+            rawTourneyIdObj?.registrationEndDate ||
+            mappedTourney?.registrationEndDate ||
+            reg.registrationEndDate ||
+            '',
         };
 
         return {
           ...reg,
+          resolvedTournamentId: tId ? String(tId) : '',
           tournament: mergedTournament
         };
       });

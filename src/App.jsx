@@ -10,6 +10,7 @@ import VenuesPage from './pages/VenuesPage';
 import ContactPage from './pages/ContactPage';
 import LegalPage from './pages/LegalPage';
 import UserDashboard from './components/TournamentBooking/UserDashboard';
+import { isTournamentClosed } from './components/TournamentBooking/TournamentList';
 import PaymentModal from './components/TournamentBooking/PaymentModal';
 import DownloadAppModal from './components/DownloadAppModal';
 import WhatsAppButton from './components/WhatsAppButton';
@@ -299,7 +300,11 @@ export default function App() {
               setAuthObj(prev => ({ ...prev, user: updatedUser }));
             }}
             onOpenDownloadModal={() => setShowDownloadModal(true)}
-            onPayPendingRegistration={(reg) => setDashboardPayment(reg)}
+            onPayPendingRegistration={(reg) => {
+              if (!isTournamentClosed(reg?.tournament)) {
+                setDashboardPayment(reg);
+              }
+            }}
           />
         )}
       </div>

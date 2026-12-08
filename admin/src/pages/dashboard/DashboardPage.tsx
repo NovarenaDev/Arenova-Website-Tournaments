@@ -187,6 +187,51 @@ export default function DashboardPage() {
     bookings: monthlyData[m].bookings
   })).sort((a, b) => monthOrder.indexOf(a.month) - monthOrder.indexOf(b.month)) : defaultMonths();
 
+  const nowDate = new Date();
+  const curMonth = nowDate.getMonth();
+  const curYear = nowDate.getFullYear();
+  const prevMonth = curMonth === 0 ? 11 : curMonth - 1;
+  const prevYear = curMonth === 0 ? curYear - 1 : curYear;
+
+  let curMonthBookings = 0;
+  let prevMonthBookings = 0;
+  let curMonthRevenue = 0;
+  let prevMonthRevenue = 0;
+
+  bookings.forEach(b => {
+    const dateStr = b.date || b.createdAt;
+    if (!dateStr) return;
+    const d = new Date(dateStr);
+    if (isNaN(d.getTime())) return;
+    const rev = Number(b.price || b.amount || b.amountInr || 0);
+    if (d.getMonth() === curMonth && d.getFullYear() === curYear) {
+      curMonthBookings += 1;
+      curMonthRevenue += rev;
+    } else if (d.getMonth() === prevMonth && d.getFullYear() === prevYear) {
+      prevMonthBookings += 1;
+      prevMonthRevenue += rev;
+    }
+  });
+
+  const formatDelta = (cur: number, prev: number, fallback: string) => {
+    if (prev <= 0) return { text: fallback, color: 'text-slate-500' };
+    const pct = Math.round(((cur - prev) / prev) * 100);
+    if (pct > 0) return { text: `↑ ${pct}% vs last month`, color: 'text-emerald-600' };
+    if (pct < 0) return { text: `↓ ${Math.abs(pct)}% vs last month`, color: 'text-rose-600' };
+    return { text: '0% vs last month', color: 'text-slate-500' };
+  };
+
+  const bookingsDelta = formatDelta(
+    curMonthBookings,
+    prevMonthBookings,
+    `${confirmedCount + completedCount} confirmed / completed`
+  );
+  const revenueDelta = formatDelta(
+    curMonthRevenue,
+    prevMonthRevenue,
+    totalRevenue > 0 ? `₹${curMonthRevenue.toLocaleString()} this month` : 'No revenue recorded yet'
+  );
+
   if (loading) {
     return <DashboardSkeleton />;
   }
@@ -198,38 +243,38 @@ export default function DashboardPage() {
         <StatCard
           label="Total Bookings"
           value={totalBookings.toLocaleString()}
-          sub="↑ 14% vs last month"
+          sub={bookingsDelta.text}
           icon={<CalendarDays className="h-4 w-4 text-blue-600" />}
           iconBg="bg-blue-100/80"
-          subColor="text-emerald-600"
+          subColor={bookingsDelta.color}
           tone="blue"
           sparklineData={revenueData.map(d => d.bookings)}
         />
         <StatCard
           label="Active Players"
           value={totalCustomers.toLocaleString()}
-          sub="↑ 8% vs last month"
+          sub={recentCustomers.length > 0 ? `${recentCustomers.length} recent signups` : 'Registered players'}
           icon={<Users className="h-4 w-4 text-emerald-600" />}
           iconBg="bg-emerald-100/80"
-          subColor="text-emerald-600"
+          subColor="text-slate-500"
           tone="emerald"
         />
         <StatCard
           label="Active Coaches"
           value={totalCoaches.toLocaleString()}
-          sub="↑ 5% vs last month"
+          sub={pendingApps > 0 ? `${pendingApps} pending approval` : 'Approved coaches'}
           icon={<UserCheck className="h-4 w-4 text-amber-600" />}
           iconBg="bg-amber-100/80"
-          subColor="text-emerald-600"
+          subColor={pendingApps > 0 ? 'text-amber-600' : 'text-slate-500'}
           tone="amber"
         />
         <StatCard
           label="Gross Revenue"
           value={`₹${totalRevenue.toLocaleString()}`}
-          sub="↑ 21% vs last month"
+          sub={revenueDelta.text}
           icon={<Wallet className="h-4 w-4 text-purple-600" />}
           iconBg="bg-purple-100/80"
-          subColor="text-emerald-600"
+          subColor={revenueDelta.color}
           tone="purple"
           sparklineData={revenueData.map(d => d.revenue)}
         />
