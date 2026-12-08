@@ -142,6 +142,7 @@ export default function NotificationsPage() {
   const [loadingDeliveries, setLoadingDeliveries] = useState(false);
   const [deliveryKind, setDeliveryKind] = useState<'V4_NOTIFY' | 'V4_INVOICE' | 'AUDIT_REPLAY'>('V4_NOTIFY');
   const [deliveryStatus, setDeliveryStatus] = useState<string>('DONE');
+  const [mobileSection, setMobileSection] = useState<'broadcast' | 'inbox' | 'deliveries'>('broadcast');
 
   const getLocalReadState = () => {
     try {
@@ -362,12 +363,12 @@ export default function NotificationsPage() {
   const activeAudienceMeta = AUDIENCE_OPTIONS.find(a => a.value === audience) || AUDIENCE_OPTIONS[0];
 
   return (
-    <div className="flex flex-col gap-5 p-3 sm:p-5 max-w-7xl mx-auto pb-16">
+    <div className="flex flex-col gap-4 sm:gap-5 p-3 sm:p-5 w-full max-w-7xl mx-auto pb-16 min-w-0">
 
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-200/80 pb-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-xl sm:text-2xl font-black tracking-tight text-slate-900">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <h1 className="text-lg sm:text-2xl font-black tracking-tight text-slate-900">
               Push Notifications & Broadcasts
             </h1>
             <Badge className="bg-orange-50 text-[#F05A22] border-[#F05A22]/20 font-semibold text-xs">
@@ -379,7 +380,7 @@ export default function NotificationsPage() {
           </p>
         </div>
 
-        <Button variant="outline" className="h-9 text-xs self-start sm:self-auto" onClick={loadInbox}>
+        <Button variant="outline" className="h-9 text-xs w-full sm:w-auto justify-center" onClick={loadInbox}>
           <RefreshCw className={clsx('h-3.5 w-3.5 mr-1.5', loadingInbox && 'animate-spin')} />
           Refresh Inbox
         </Button>
@@ -421,9 +422,44 @@ export default function NotificationsPage() {
         />
       </div>
 
+      <div className="flex lg:hidden gap-1.5 rounded-xl border border-slate-200 bg-slate-50 p-1">
+        <button
+          type="button"
+          onClick={() => setMobileSection('broadcast')}
+          className={clsx(
+            'flex-1 py-2 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer',
+            mobileSection === 'broadcast' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+          )}
+        >
+          Broadcast
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileSection('inbox')}
+          className={clsx(
+            'flex-1 py-2 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer',
+            mobileSection === 'inbox' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+          )}
+        >
+          Inbox ({filteredInbox.length})
+        </button>
+        {isSuperAdmin && (
+          <button
+            type="button"
+            onClick={() => setMobileSection('deliveries')}
+            className={clsx(
+              'flex-1 py-2 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer',
+              mobileSection === 'deliveries' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+            )}
+          >
+            Deliveries
+          </button>
+        )}
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
 
-        <div className="lg:col-span-7 space-y-5">
+        <div className={clsx('lg:col-span-7 space-y-5 min-w-0', mobileSection !== 'broadcast' && 'hidden lg:block')}>
           <Card className="border border-slate-200 shadow-xs">
             <CardHeader className="border-b border-slate-100 pb-3.5">
               <div className="flex items-center justify-between gap-2">
@@ -539,6 +575,7 @@ export default function NotificationsPage() {
                           if (formErrors.title) setFormErrors(p => ({ ...p, title: undefined }));
                         }}
                         placeholder="e.g. Hyderabad Open Badminton Registrations Live!"
+                        className={formErrors.title ? 'border-rose-400 bg-rose-50/30' : ''}
                       />
                       <div className="flex items-center justify-between mt-1">
                         {formErrors.title
@@ -560,6 +597,7 @@ export default function NotificationsPage() {
                         if (formErrors.body) setFormErrors(p => ({ ...p, body: undefined }));
                       }}
                       placeholder="Write a clear, concise push message for your players or coaches..."
+                      className={formErrors.body ? 'border-rose-400 bg-rose-50/30' : ''}
                     />
                     <div className="flex items-center justify-between mt-1">
                       {formErrors.body
@@ -601,10 +639,11 @@ export default function NotificationsPage() {
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-end gap-2 pt-2">
+                  <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-2">
                     <Button
                       type="button"
                       variant="outline"
+                      className="w-full sm:w-auto justify-center"
                       onClick={() => {
                         setTitle('');
                         setBody('');
@@ -617,7 +656,7 @@ export default function NotificationsPage() {
                     <Button
                       type="submit"
                       disabled={sending}
-                      className="bg-[#F05A22] hover:bg-[#d94e1b] text-white font-semibold px-5"
+                      className="bg-[#F05A22] hover:bg-[#d94e1b] text-white font-semibold px-5 w-full sm:w-auto justify-center"
                     >
                       <Send className="h-3.5 w-3.5 mr-1.5" />
                       {sending ? 'Sending Broadcast...' : 'Send Push Broadcast'}
@@ -652,40 +691,40 @@ export default function NotificationsPage() {
           )}
         </div>
 
-        <div className="lg:col-span-5">
+        <div className={clsx('lg:col-span-5 min-w-0', mobileSection !== 'inbox' && 'hidden lg:block')}>
           <Card className="border border-slate-200 shadow-xs">
-            <CardHeader className="border-b border-slate-100 pb-3 space-y-3">
-              <div className="flex items-center justify-between gap-2">
+            <div className="px-4 sm:px-5 pt-4 sm:pt-5 pb-3 border-b border-slate-100 space-y-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <CardTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
-                  <Bell className="h-4 w-4 text-[#F05A22]" />
-                  Admin Alerts Inbox ({filteredInbox.length})
+                  <Bell className="h-4 w-4 text-[#F05A22] flex-shrink-0" />
+                  <span>Admin Alerts Inbox ({filteredInbox.length})</span>
                 </CardTitle>
                 {unreadCount > 0 && (
                   <button
                     type="button"
                     onClick={handleMarkAllRead}
-                    className="text-[11px] font-semibold text-[#F05A22] hover:underline flex items-center gap-1 cursor-pointer"
+                    className="text-[11px] font-semibold text-[#F05A22] hover:underline flex items-center gap-1 cursor-pointer flex-shrink-0"
                   >
                     <CheckSquare className="h-3.5 w-3.5" /> Mark all read
                   </button>
                 )}
               </div>
 
-              <div className="flex flex-col sm:flex-row gap-2">
+              <div className="flex flex-col sm:flex-row gap-2 w-full">
                 <SearchBar
                   value={inboxSearch}
                   onChange={setInboxSearch}
                   placeholder="Search alerts..."
-                  className="sm:w-auto flex-1"
+                  className="w-full sm:w-auto flex-1"
                 />
-                <div className="flex rounded-xl border border-slate-200 bg-slate-50 p-0.5 self-start">
+                <div className="grid grid-cols-3 sm:flex rounded-xl border border-slate-200 bg-slate-50 p-0.5 w-full sm:w-auto flex-shrink-0">
                   {(['all', 'unread', 'read'] as const).map(f => (
                     <button
                       key={f}
                       type="button"
                       onClick={() => setInboxFilter(f)}
                       className={clsx(
-                        'px-2.5 py-1 rounded-lg text-[11px] font-semibold capitalize transition-colors cursor-pointer',
+                        'px-2.5 py-1.5 rounded-lg text-[11px] font-semibold capitalize transition-colors cursor-pointer text-center',
                         inboxFilter === f
                           ? 'bg-white text-slate-900 shadow-2xs'
                           : 'text-slate-500 hover:text-slate-900'
@@ -696,7 +735,7 @@ export default function NotificationsPage() {
                   ))}
                 </div>
               </div>
-            </CardHeader>
+            </div>
 
             <CardContent className="p-3 max-h-[620px] overflow-y-auto space-y-2">
               {loadingInbox ? (
@@ -736,20 +775,23 @@ export default function NotificationsPage() {
                         {n.title}
                       </p>
                       <p className="text-[11px] text-slate-600 mt-1 leading-relaxed">{n.body}</p>
-                      <div className="flex items-center gap-2 mt-1.5 text-[10px] text-slate-400 font-mono">
+                      <div className="flex items-center gap-2 mt-2 text-[10px] text-slate-400 font-mono flex-wrap">
                         <span>
                           {n.createdAt
                             ? new Date(n.createdAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
                             : 'Recent'}
                         </span>
-                        {n.type && <span className="uppercase px-1.5 py-0.2 rounded bg-slate-100 text-slate-600">{n.type}</span>}
+                        {n.type && <span className="uppercase px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-sans font-semibold">{n.type}</span>}
+                        {n?.navigation?.screen && getAlertRoute(n.navigation.screen, isSuperAdmin, can) && (
+                          <span className="text-[#F05A22] font-sans font-semibold ml-auto">Open →</span>
+                        )}
                       </div>
                     </div>
                     <button
                       type="button"
                       aria-label="Dismiss notification"
                       onClick={(e) => handleDismissNotification(e, n)}
-                      className="text-slate-400 hover:text-rose-600 opacity-0 group-hover:opacity-100 transition-opacity p-1 cursor-pointer flex-shrink-0"
+                      className="text-slate-400 hover:text-rose-600 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity p-1 cursor-pointer flex-shrink-0"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -762,6 +804,7 @@ export default function NotificationsPage() {
       </div>
 
       {isSuperAdmin && (
+        <div className={clsx(mobileSection !== 'deliveries' && 'hidden lg:block')}>
         <Card className="border border-slate-200 shadow-xs">
           <CardHeader className="border-b border-slate-100 pb-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 w-full">
@@ -769,9 +812,9 @@ export default function NotificationsPage() {
                 <CardTitle className="text-base font-bold text-slate-900">Notification Delivery Monitor</CardTitle>
                 <p className="text-[11px] text-slate-500 mt-0.5">Track dispatch job status alongside in-app, email, and push delivery</p>
               </div>
-              <div className="flex items-center gap-2 flex-wrap">
+              <div className="grid grid-cols-1 sm:flex sm:items-center gap-2 w-full sm:w-auto">
                 <select
-                  className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 bg-white"
+                  className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 bg-white w-full sm:w-auto"
                   value={deliveryKind}
                   onChange={e => setDeliveryKind(e.target.value as any)}
                 >
@@ -780,7 +823,7 @@ export default function NotificationsPage() {
                   <option value="AUDIT_REPLAY">Audit Replay</option>
                 </select>
                 <select
-                  className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 bg-white"
+                  className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 bg-white w-full sm:w-auto"
                   value={deliveryStatus}
                   onChange={e => setDeliveryStatus(e.target.value)}
                 >
@@ -789,7 +832,7 @@ export default function NotificationsPage() {
                   <option value="DONE">DONE</option>
                   <option value="REVIEW_REQUIRED">REVIEW_REQUIRED</option>
                 </select>
-                <Button variant="outline" className="h-8 text-xs" onClick={loadDeliveries}>Refresh</Button>
+                <Button variant="outline" className="h-8 text-xs w-full sm:w-auto justify-center" onClick={loadDeliveries}>Refresh</Button>
               </div>
             </div>
           </CardHeader>
@@ -799,24 +842,32 @@ export default function NotificationsPage() {
             ) : deliveries.length === 0 ? (
               <p className="text-xs text-slate-500 py-6 text-center">No delivery jobs match the selected filter.</p>
             ) : (
-              <div className="space-y-2 max-h-80 overflow-y-auto">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-96 overflow-y-auto">
                 {deliveries.map((d: any, idx: number) => {
                   const id = String(d._id || d.id || idx);
                   const deliv = d.delivery || {};
                   return (
-                    <div key={id} className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-                      <div className="min-w-0">
-                        <p className="font-mono font-semibold text-slate-800 truncate">{id}</p>
-                        <p className="text-[11px] text-slate-500 mt-0.5">
-                          In-App: {deliv.inAppAt ? new Date(deliv.inAppAt).toLocaleString('en-IN') : '—'} · Email: {formatDeliveryChannel(deliv.email, 'SES')} · Push: {formatDeliveryChannel(deliv.push, 'Firebase')}
-                        </p>
-                        {d.nextRunAt && (
-                          <p className="text-[10px] text-amber-700 mt-0.5">Next retry: {new Date(d.nextRunAt).toLocaleString('en-IN')}</p>
-                        )}
+                    <div key={id} className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex flex-col gap-2 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-semibold text-slate-800 truncate">Job #{id.slice(-8)}</span>
+                        <Badge className={d.status === 'DONE' ? 'badge-green' : d.status === 'REVIEW_REQUIRED' ? 'badge-red' : 'badge-amber'}>
+                          {d.status || 'PENDING'}
+                        </Badge>
                       </div>
-                      <Badge className={d.status === 'DONE' ? 'badge-green' : d.status === 'REVIEW_REQUIRED' ? 'badge-red' : 'badge-amber'}>
-                        {d.status || 'PENDING'}
-                      </Badge>
+                      <div className="flex flex-wrap gap-1.5 text-[11px]">
+                        <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-600">
+                          In-App: <strong className="text-slate-800">{deliv.inAppAt ? new Date(deliv.inAppAt).toLocaleString('en-IN') : '—'}</strong>
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-600">
+                          Email: <strong className="text-slate-800">{formatDeliveryChannel(deliv.email, 'SES')}</strong>
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-600">
+                          Push: <strong className="text-slate-800">{formatDeliveryChannel(deliv.push, 'Firebase')}</strong>
+                        </span>
+                      </div>
+                      {d.nextRunAt && (
+                        <p className="text-[10px] text-amber-700">Next retry: {new Date(d.nextRunAt).toLocaleString('en-IN')}</p>
+                      )}
                     </div>
                   );
                 })}
@@ -824,6 +875,7 @@ export default function NotificationsPage() {
             )}
           </CardContent>
         </Card>
+        </div>
       )}
 
       <ConfirmDialog
