@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { ShieldAlert, Flag, Eye, Trash2 } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardContent, Badge, Avatar, Button, SearchBar, FilterPill, StatCard, Stars, ProgressBar, Table, Thead, Tbody, Th, Td, Tr, EmptyState, Modal, ConfirmDialog, DetailRow, Pagination, usePagination, TableSkeleton } from '../../components/ui';
-import { getAdminReviews, flagReview, deleteReview, getAdminCoaches, getCustomers, extractDataList } from '../../api';
+import { getAdminReviews, flagReview, flagRatingV3, deleteReview, getAdminCoaches, getCustomers, extractDataList } from '../../api';
 import { useAuth } from '../../contexts/AuthContext';
 
 type Review = { id: string; bookingId: string; user: string; coach: string; rating: number; text: string; tags: string[]; flagged: boolean; date: string; };
@@ -50,6 +50,7 @@ export default function RatingsPage() {
   const [filter, setFilter]   = useState('All');
   const [viewR, setViewR]     = useState<Review | null>(null);
   const [deleteR, setDeleteR] = useState<Review | null>(null);
+  const [flagModal, setFlagModal] = useState<{ review: Review; reason: string; saving: boolean } | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -152,11 +153,21 @@ export default function RatingsPage() {
 
   const { page, setPage, pageSize, setPageSize, totalItems, totalPages, paginatedItems, startIdx, endIdx } = usePagination(filtered, 10);
 
-  const handleFlag = async (id: string) => {
+  const handleFlagSubmit = async () => {
+    if (!flagModal) return;
+    if (!flagModal.reason.trim()) { alert('Reason is required to flag a rating.'); return; }
+    setFlagModal(prev => prev ? { ...prev, saving: true } : null);
     try {
-      await flagReview(id);
-      setReviews(p => p.map(r => r.id === id ? { ...r, flagged: true } : r));
-    } catch (err: any) { alert(err.message || 'Flag failed'); }
+      await flagRatingV3(flagModal.review.id, { reason: flagModal.reason.trim() }).catch(async (err: any) => {
+        if (err?.status === 404) return flagReview(flagModal.review.id);
+        throw err;
+      });
+      setReviews(p => p.map(r => r.id === flagModal.review.id ? { ...r, flagged: true } : r));
+      setFlagModal(null);
+    } catch (err: any) {
+      alert(err.message || 'Flag failed');
+      setFlagModal(prev => prev ? { ...prev, saving: false } : null);
+    }
   };
   const handleUnflag = (id: string) => setReviews(p => p.map(r => r.id === id ? { ...r, flagged: false } : r));
 
@@ -284,7 +295,7 @@ export default function RatingsPage() {
                             <Button variant="outline" className="h-7 text-[10px] px-2.5" onClick={() => setViewR(r)} title="View Review Details"><Eye className="h-3 w-3" /></Button>
                             {can('ratings_write') && (
                               <>
-                                {!r.flagged && <Button variant="outline" className="h-7 text-[10px] px-2 text-amber-600 border-amber-300 hover:bg-amber-50" onClick={() => handleFlag(r.id)} title="Flag Review"><Flag className="h-3 w-3" /></Button>}
+                                {!r.flagged && <Button variant="outline" className="h-7 text-[10px] px-2 text-amber-600 border-amber-300 hover:bg-amber-50" onClick={() => setFlagModal({ review: r, reason: '', saving: false })} title="Flag Review"><Flag className="h-3 w-3" /></Button>}
                                 {r.flagged  && <Button variant="outline" className="h-7 text-[10px] px-2 text-emerald-600 border-emerald-300 hover:bg-emerald-50" onClick={() => handleUnflag(r.id)}>Unflag</Button>}
                                 <Button variant="danger" className="h-7 text-[10px] px-2" onClick={() => setDeleteR(r)} title="Delete Review"><Trash2 className="h-3 w-3" /></Button>
                               </>
@@ -313,6 +324,26 @@ export default function RatingsPage() {
       </Card>
 
       <ReviewDetailModal r={viewR} open={!!viewR} onClose={() => setViewR(null)} />
+      <Modal open={!!flagModal} onClose={() => setFlagModal(null)} title="Flag Rating for Review" size="sm">
+        <div className="space-y-3">
+          <p className="text-xs text-slate-600">
+            Provide a moderation reason for flagging the review by <strong>{flagModal?.review.user}</strong>.
+          </p>
+          <textarea
+            className="w-full rounded-lg border border-slate-200 p-2.5 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500"
+            rows={3}
+            value={flagModal?.reason || ''}
+            onChange={e => setFlagModal(prev => prev ? { ...prev, reason: e.target.value } : null)}
+            placeholder="Reason for flagging..."
+          />
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setFlagModal(null)} disabled={flagModal?.saving}>Cancel</Button>
+            <Button variant="primary" onClick={handleFlagSubmit} disabled={flagModal?.saving || !flagModal?.reason.trim()}>
+              {flagModal?.saving ? 'Flagging...' : 'Flag Rating'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
       <ConfirmDialog open={!!deleteR} onClose={() => setDeleteR(null)} title="Delete Review"
         message={`Permanently delete this review by ${deleteR?.user}?`} confirmLabel="Delete"
         danger onConfirm={handleDelete} />

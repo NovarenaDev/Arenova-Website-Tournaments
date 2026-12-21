@@ -24,7 +24,13 @@ import {
   getAdminInvoices,
   getAdminInvoiceDetail,
   downloadAdminInvoice,
-  retryAdminInvoiceByBooking
+  retryAdminInvoiceByBooking,
+  getAdminBookingsV3,
+  getAdminBookingDetailV3,
+  getReplacementCandidatesV3,
+  proposeReplacementCoachV3,
+  closeNoReplacementV3,
+  resolveBookingReviewV3
 } from '../../api';
 import { useAuth } from '../../contexts/AuthContext';
 import type { Booking, BookingStatus } from '../../types';
@@ -156,7 +162,23 @@ export default function BookingsPage() {
   const [loading, setLoading]   = useState(true);
   const [search, setSearch]     = useState('');
   const [filter, setFilter]     = useState<BookingStatus | 'All'>('All');
-  const [viewTab, setViewTab]   = useState<'bookings' | 'prepaid' | 'calendar' | 'reviews' | 'noshows' | 'completions' | 'invoices'>('bookings');
+  const [viewTab, setViewTab]   = useState<'bookings' | 'direct' | 'prepaid' | 'calendar' | 'reviews' | 'noshows' | 'completions' | 'invoices'>('bookings');
+  const [directBookings, setDirectBookings] = useState<any[]>([]);
+  const [directStatus, setDirectStatus] = useState('');
+  const [directScope, setDirectScope] = useState('');
+  const [directLimit, setDirectLimit] = useState('20');
+  const [directOffset, setDirectOffset] = useState('0');
+  const [directLoading, setDirectLoading] = useState(false);
+  const [directMsg, setDirectMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [directActionModal, setDirectActionModal] = useState<{
+    bookingId: string;
+    detail: any;
+    candidates: any[];
+    selectedCoachId: string;
+    reason: string;
+    reviewDecision: 'RETAIN' | 'FULL_REFUND' | 'REJECT_EVIDENCE';
+    saving: boolean;
+  } | null>(null);
   const [v2Sessions, setV2Sessions] = useState<any[]>([]);
   const [v2Loading, setV2Loading]   = useState(false);
   const [v2Bookings, setV2Bookings] = useState<any[]>([]);
@@ -215,10 +237,31 @@ export default function BookingsPage() {
     }
   }, [invoiceBookingId]);
 
+  const loadDirectBookings = useCallback(async () => {
+    if (!isSuperAdmin) return;
+    setDirectLoading(true);
+    setDirectMsg(null);
+    try {
+      const res = await getAdminBookingsV3({
+        status: directStatus || undefined,
+        scope: directScope || undefined,
+        limit: directLimit || '20',
+        offset: directOffset || '0',
+      });
+      setDirectBookings(extractDataList<any>(res));
+    } catch (err: any) {
+      setDirectBookings([]);
+      setDirectMsg({ type: 'err', text: err?.message || 'Failed to load direct bookings' });
+    } finally {
+      setDirectLoading(false);
+    }
+  }, [isSuperAdmin, directStatus, directScope, directLimit, directOffset]);
+
   useEffect(() => {
-    if (viewTab === 'calendar') loadV2Sessions();
+    if (viewTab === 'direct') loadDirectBookings();
+    else if (viewTab === 'calendar') loadV2Sessions();
     else if (viewTab === 'prepaid' || viewTab === 'reviews' || viewTab === 'noshows' || viewTab === 'completions' || viewTab === 'invoices') loadV2Tab(viewTab);
-  }, [viewTab, loadV2Sessions, loadV2Tab]);
+  }, [viewTab, loadDirectBookings, loadV2Sessions, loadV2Tab]);
 
   const load = useCallback(async () => {
     try {
@@ -366,6 +409,9 @@ export default function BookingsPage() {
 
       <div className="flex gap-2 flex-wrap">
         <FilterPill label="Bookings" active={viewTab === 'bookings'} onClick={() => setViewTab('bookings')} />
+        {isSuperAdmin && (
+          <FilterPill label="Direct Bookings" active={viewTab === 'direct'} onClick={() => setViewTab('direct')} />
+        )}
         <FilterPill label="Prepaid Bookings" active={viewTab === 'prepaid'} onClick={() => setViewTab('prepaid')} />
         <FilterPill label="Master Coaching Calendar" active={viewTab === 'calendar'} onClick={() => setViewTab('calendar')} />
         <FilterPill label="Session Reviews" active={viewTab === 'reviews'} onClick={() => setViewTab('reviews')} />
@@ -376,7 +422,97 @@ export default function BookingsPage() {
         )}
       </div>
 
-      {viewTab === 'invoices' && isSuperAdmin ? (
+      {viewTab === 'direct' && isSuperAdmin ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Direct Coaching Bookings ({directBookings.length})</CardTitle>
+            <div className="flex items-center gap-2 flex-wrap">
+              <select className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs bg-white" value={directStatus} onChange={e => setDirectStatus(e.target.value)}>
+                <option value="">All Statuses</option>
+                <option value="CONFIRMED">CONFIRMED</option>
+                <option value="UNDER_REVIEW">UNDER_REVIEW</option>
+                <option value="REPLACEMENT_PROPOSED">REPLACEMENT_PROPOSED</option>
+                <option value="CANCELLED">CANCELLED</option>
+                <option value="COMPLETED">COMPLETED</option>
+              </select>
+              <select className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs bg-white" value={directScope} onChange={e => setDirectScope(e.target.value)}>
+                <option value="">All Scopes</option>
+                <option value="UPCOMING">UPCOMING</option>
+                <option value="REVIEW">REVIEW</option>
+                <option value="REPLACEMENT">REPLACEMENT</option>
+                <option value="HISTORY">HISTORY</option>
+              </select>
+              <input type="number" min={1} max={100} value={directLimit} onChange={e => setDirectLimit(e.target.value)} className="w-16 rounded-lg border border-slate-200 px-2 py-1.5 text-xs" title="Limit" />
+              <input type="number" min={0} value={directOffset} onChange={e => setDirectOffset(e.target.value)} className="w-16 rounded-lg border border-slate-200 px-2 py-1.5 text-xs" title="Offset" />
+              <Button variant="outline" className="h-8 text-xs" onClick={loadDirectBookings}>Refresh</Button>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {directMsg && (
+              <div className={directMsg.type === 'ok'
+                ? 'rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-medium text-emerald-800'
+                : 'rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-medium text-rose-700'}>
+                {directMsg.text}
+              </div>
+            )}
+            {directLoading ? (
+              <TableSkeleton rows={5} cols={6} />
+            ) : directBookings.length === 0 ? (
+              <EmptyState icon={<CalendarDays className="h-8 w-8 text-slate-300" />} title="No direct bookings match filters" />
+            ) : (
+              <Table>
+                <Thead>
+                  <Tr>
+                    <Th>Booking ID</Th>
+                    <Th>Player / Parent</Th>
+                    <Th>Coach</Th>
+                    <Th>Sport</Th>
+                    <Th>Status</Th>
+                    <Th>Actions</Th>
+                  </Tr>
+                </Thead>
+                <Tbody>
+                  {directBookings.map((b: any, idx: number) => {
+                    const bid = String(b._id || b.id || idx);
+                    return (
+                      <Tr key={bid}>
+                        <Td className="font-mono text-xs font-semibold">#{bid.slice(-8)}</Td>
+                        <Td className="text-xs">{b.customer?.name || b.playerName || b.user?.name || '—'}</Td>
+                        <Td className="text-xs">{b.coach?.name || b.coachName || '—'}</Td>
+                        <Td><Badge className="badge-blue">{b.sport || 'Sport'}</Badge></Td>
+                        <Td><Badge className="badge-amber">{b.status || '—'}</Badge></Td>
+                        <Td>
+                          <Button variant="outline" className="h-7 text-[10px] px-2.5" onClick={async () => {
+                            try {
+                              const [detRes, candRes] = await Promise.all([
+                                getAdminBookingDetailV3(bid),
+                                getReplacementCandidatesV3(bid).catch(() => ({ data: [] })),
+                              ]);
+                              const detail = detRes?.data || detRes;
+                              const candidates = extractDataList<any>(candRes);
+                              setDirectActionModal({
+                                bookingId: bid,
+                                detail,
+                                candidates,
+                                selectedCoachId: candidates[0] ? String(candidates[0]._id || candidates[0].id) : '',
+                                reason: '',
+                                reviewDecision: 'RETAIN',
+                                saving: false,
+                              });
+                            } catch (e: any) {
+                              setDirectMsg({ type: 'err', text: e?.message || 'Failed to load booking detail' });
+                            }
+                          }}>Inspect / Manage</Button>
+                        </Td>
+                      </Tr>
+                    );
+                  })}
+                </Tbody>
+              </Table>
+            )}
+          </CardContent>
+        </Card>
+      ) : viewTab === 'invoices' && isSuperAdmin ? (
         <Card>
           <CardHeader>
             <CardTitle>Coaching Invoices ({v2Invoices.length})</CardTitle>
@@ -849,6 +985,116 @@ export default function BookingsPage() {
 
       <Modal open={detailModal.open} onClose={() => setDetailModal({ open: false, title: '', data: null })} title={detailModal.title}>
         <StructuredDataView data={detailModal.data} />
+      </Modal>
+
+      <Modal open={!!directActionModal} onClose={() => setDirectActionModal(null)} title={`Direct Booking #${directActionModal?.bookingId.slice(-8) || ''}`} size="lg">
+        {directActionModal && (
+          <div className="space-y-4">
+            <div className="max-h-60 overflow-y-auto rounded-xl border border-slate-200 p-3 bg-slate-50">
+              <StructuredDataView data={directActionModal.detail} />
+            </div>
+
+            <div className="rounded-xl border border-slate-200 p-3.5 space-y-3 bg-white">
+              <p className="text-xs font-bold text-slate-800">Action Reason (Required)</p>
+              <textarea
+                rows={2}
+                className="w-full rounded-lg border border-slate-200 p-2 text-xs"
+                value={directActionModal.reason}
+                onChange={e => setDirectActionModal(prev => prev ? { ...prev, reason: e.target.value } : null)}
+                placeholder="Enter reason for replacement, closure, or review decision..."
+              />
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+                <div className="space-y-2">
+                  <p className="text-xs font-bold text-slate-800">Coach Replacement Flow</p>
+                  <p className="text-[11px] text-slate-500">Propose a replacement coach (awaits replacement Coach consent before customer consent) or close with no replacement.</p>
+                  <select
+                    className="input-field text-xs"
+                    value={directActionModal.selectedCoachId}
+                    onChange={e => setDirectActionModal(prev => prev ? { ...prev, selectedCoachId: e.target.value } : null)}
+                  >
+                    <option value="">Select replacement candidate ({directActionModal.candidates.length})</option>
+                    {directActionModal.candidates.map((c: any) => (
+                      <option key={c._id || c.id} value={c._id || c.id}>{c.name || c.email || c._id}</option>
+                    ))}
+                  </select>
+                  <div className="flex gap-2 flex-wrap">
+                    <Button
+                      variant="primary"
+                      className="h-8 text-xs"
+                      disabled={directActionModal.saving || !directActionModal.selectedCoachId || !directActionModal.reason.trim()}
+                      onClick={async () => {
+                        setDirectActionModal(p => p ? { ...p, saving: true } : null);
+                        try {
+                          await proposeReplacementCoachV3(directActionModal.bookingId, {
+                            coachId: directActionModal.selectedCoachId,
+                            reason: directActionModal.reason.trim(),
+                          });
+                          setDirectMsg({ type: 'ok', text: 'Replacement proposal sent (waiting for replacement Coach consent).' });
+                          setDirectActionModal(null);
+                          loadDirectBookings();
+                        } catch (e: any) {
+                          setDirectMsg({ type: 'err', text: e?.message || 'Replacement proposal failed' });
+                          setDirectActionModal(p => p ? { ...p, saving: false } : null);
+                        }
+                      }}
+                    >Propose Replacement</Button>
+                    <Button
+                      variant="danger"
+                      className="h-8 text-xs"
+                      disabled={directActionModal.saving || !directActionModal.reason.trim()}
+                      onClick={async () => {
+                        setDirectActionModal(p => p ? { ...p, saving: true } : null);
+                        try {
+                          await closeNoReplacementV3(directActionModal.bookingId, { reason: directActionModal.reason.trim() });
+                          setDirectMsg({ type: 'ok', text: 'Closed with no replacement.' });
+                          setDirectActionModal(null);
+                          loadDirectBookings();
+                        } catch (e: any) {
+                          setDirectMsg({ type: 'err', text: e?.message || 'No-replacement closure failed' });
+                          setDirectActionModal(p => p ? { ...p, saving: false } : null);
+                        }
+                      }}
+                    >Close (No Replacement)</Button>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <p className="text-xs font-bold text-slate-800">Resolve Review</p>
+                  <select
+                    className="input-field text-xs"
+                    value={directActionModal.reviewDecision}
+                    onChange={e => setDirectActionModal(prev => prev ? { ...prev, reviewDecision: e.target.value as any } : null)}
+                  >
+                    <option value="RETAIN">RETAIN</option>
+                    <option value="FULL_REFUND">FULL_REFUND</option>
+                    <option value="REJECT_EVIDENCE">REJECT_EVIDENCE</option>
+                  </select>
+                  <Button
+                    variant="outline"
+                    className="h-8 text-xs"
+                    disabled={directActionModal.saving || !directActionModal.reason.trim()}
+                    onClick={async () => {
+                      setDirectActionModal(p => p ? { ...p, saving: true } : null);
+                      try {
+                        await resolveBookingReviewV3(directActionModal.bookingId, {
+                          decision: directActionModal.reviewDecision,
+                          reason: directActionModal.reason.trim(),
+                        });
+                        setDirectMsg({ type: 'ok', text: `Review resolved with ${directActionModal.reviewDecision}.` });
+                        setDirectActionModal(null);
+                        loadDirectBookings();
+                      } catch (e: any) {
+                        setDirectMsg({ type: 'err', text: e?.message || 'Review resolution failed' });
+                        setDirectActionModal(p => p ? { ...p, saving: false } : null);
+                      }
+                    }}
+                  >Submit Review Resolution</Button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
       </Modal>
 
       <Modal

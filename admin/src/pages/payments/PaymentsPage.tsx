@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { TrendingUp, ArrowDownToLine, Wallet, AlertTriangle } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardContent, Badge, Avatar, Button, SearchBar, StatCard, Table, Thead, Tbody, Th, Td, Tr, EmptyState, FilterPill, Pagination, usePagination, TableSkeleton } from '../../components/ui';
 import { useAuth } from '../../contexts/AuthContext';
-import { getAdminWithdrawals, getAdminTransactions, approveWithdrawal, rejectWithdrawal, getAdminCoaches, getCustomers, extractDataList } from '../../api';
+import { getAdminWithdrawals, getAdminTransactions, approveWithdrawal, rejectWithdrawal, getAdminCoaches, getCustomers, extractDataList, getPaymentExceptionsV3, reconcilePaymentV3, getLegacyCoachingOrders, reconcileLegacyCoachingOrder } from '../../api';
 
 const TXN_TYPE_MAP: Record<string, string> = { credit_purchase: 'badge-green', subscription: 'badge-purple', booking_debit: 'badge-red', refund: 'badge-blue', payout: 'badge-amber' };
 const PAYOUT_MAP:  Record<string, string> = { pending: 'badge-amber', processed: 'badge-green', approved: 'badge-green', failed: 'badge-red', rejected: 'badge-red' };
@@ -50,11 +50,16 @@ const getPayoutCoach = (p: any, coachMap: Record<string, string> = {}) => {
 };
 
 export default function PaymentsPage() {
-  const { can } = useAuth();
-  const [tab, setTab]         = useState<'transactions' | 'payouts'>('transactions');
+  const { can, isSuperAdmin } = useAuth();
+  const [tab, setTab]         = useState<'transactions' | 'payouts' | 'exceptions' | 'legacy_orders'>('transactions');
   const [search, setSearch]   = useState('');
   const [payouts, setPayouts] = useState<any[]>([]);
   const [transactions, setTransactions] = useState<any[]>([]);
+  const [exceptions, setExceptions] = useState<any[]>([]);
+  const [legacyOrders, setLegacyOrders] = useState<any[]>([]);
+  const [settlementDateInput, setSettlementDateInput] = useState<Record<string, string>>({});
+  const [v3Msg, setV3Msg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [v3BusyId, setV3BusyId] = useState<string | null>(null);
   const [coachMap, setCoachMap] = useState<Record<string, string>>({});
   const [userMap, setUserMap]   = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
@@ -146,7 +151,22 @@ export default function PaymentsPage() {
     }
   }, []);
 
-  useEffect(() => { loadData(); }, [loadData]);
+  const loadV3Queues = useCallback(async () => {
+    if (!isSuperAdmin) return;
+    try {
+      const [exRes, legRes] = await Promise.allSettled([
+        getPaymentExceptionsV3(),
+        getLegacyCoachingOrders(),
+      ]);
+      if (exRes.status === 'fulfilled') setExceptions(extractDataList<any>(exRes.value));
+      if (legRes.status === 'fulfilled') setLegacyOrders(extractDataList<any>(legRes.value));
+    } catch {}
+  }, [isSuperAdmin]);
+
+  useEffect(() => {
+    loadData();
+    loadV3Queues();
+  }, [loadData, loadV3Queues]);
 
   const handleApprove = async (id: string) => {
     try {
@@ -198,18 +218,26 @@ export default function PaymentsPage() {
       </div>
 
       <div className="flex gap-2 flex-wrap">
-        {(['transactions', 'payouts'] as const).map(t => (
+        {(['transactions', 'payouts', ...(isSuperAdmin ? ['exceptions', 'legacy_orders'] : [])] as const).map(t => (
           <button
             key={t}
-            onClick={() => setTab(t)}
+            onClick={() => setTab(t as any)}
             className={`px-4 py-2 rounded-xl text-sm font-semibold capitalize transition-all cursor-pointer ${
               tab === t ? 'bg-[#F05A22] text-white shadow-sm' : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
             }`}
           >
-            {t === 'payouts' ? 'Payout Queue' : 'Transactions'}
+            {t === 'payouts' ? 'Payout Queue' : t === 'exceptions' ? `Payment Exceptions (${exceptions.length})` : t === 'legacy_orders' ? `Legacy Coaching Orders (${legacyOrders.length})` : 'Transactions'}
           </button>
         ))}
       </div>
+
+      {v3Msg && (
+        <div className={v3Msg.type === 'ok'
+          ? 'rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-medium text-emerald-800'
+          : 'rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-medium text-rose-700'}>
+          {v3Msg.text}
+        </div>
+      )}
 
       {tab === 'transactions' && (
         <Card>
@@ -324,6 +352,131 @@ export default function PaymentsPage() {
                 noun="payouts"
               />
             </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {tab === 'exceptions' && isSuperAdmin && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Payment Exceptions ({exceptions.length})</CardTitle>
+            <Button variant="outline" className="h-8 text-xs" onClick={loadV3Queues}>Refresh</Button>
+          </CardHeader>
+          <CardContent className="px-0 pb-0">
+            {exceptions.length === 0 ? (
+              <EmptyState icon={<AlertTriangle className="h-8 w-8 text-slate-300" />} title="No payment exceptions found" />
+            ) : (
+              <div className="overflow-x-auto">
+                <Table>
+                  <Thead>
+                    <Tr><Th>Order ID</Th><Th>Amount</Th><Th>Status</Th><Th>Reason / Code</Th><Th>Settlement Date (Optional)</Th><Th className="text-right">Action</Th></Tr>
+                  </Thead>
+                  <Tbody>
+                    {exceptions.map((ex: any, idx: number) => {
+                      const oid = String(ex.orderId || ex._id || ex.id || idx);
+                      const amt = ex.amountPaise ? Math.round(ex.amountPaise / 100) : Number(ex.amountInr || ex.amount || 0);
+                      return (
+                        <Tr key={oid}>
+                          <Td className="font-mono text-xs font-semibold">{oid}</Td>
+                          <Td className="font-bold text-slate-900">{fmt(amt)}</Td>
+                          <Td><Badge className="badge-amber">{ex.status || 'EXCEPTION'}</Badge></Td>
+                          <Td className="text-xs text-slate-600">{ex.reason || ex.code || ex.errorCode || '—'}</Td>
+                          <Td>
+                            <input
+                              type="date"
+                              value={settlementDateInput[oid] || ''}
+                              onChange={e => setSettlementDateInput(prev => ({ ...prev, [oid]: e.target.value }))}
+                              className="h-8 rounded-lg border border-slate-200 px-2 text-xs"
+                            />
+                          </Td>
+                          <Td className="text-right pr-4">
+                            <Button
+                              variant="primary"
+                              className="h-7 text-[11px] px-2.5"
+                              disabled={v3BusyId === oid}
+                              onClick={async () => {
+                                setV3Msg(null);
+                                setV3BusyId(oid);
+                                try {
+                                  const sDate = settlementDateInput[oid]?.trim();
+                                  await reconcilePaymentV3(oid, sDate ? { settlementDate: sDate } : {});
+                                  setV3Msg({ type: 'ok', text: `Order ${oid} reconciled.` });
+                                  await loadV3Queues();
+                                } catch (e: any) {
+                                  setV3Msg({ type: 'err', text: e?.message || 'Reconcile failed' });
+                                } finally {
+                                  setV3BusyId(null);
+                                }
+                              }}
+                            >
+                              {v3BusyId === oid ? 'Reconciling...' : 'Reconcile'}
+                            </Button>
+                          </Td>
+                        </Tr>
+                      );
+                    })}
+                  </Tbody>
+                </Table>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {tab === 'legacy_orders' && isSuperAdmin && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Historical Legacy Coaching Orders ({legacyOrders.length})</CardTitle>
+            <Button variant="outline" className="h-8 text-xs" onClick={loadV3Queues}>Refresh</Button>
+          </CardHeader>
+          <CardContent className="px-0 pb-0">
+            {legacyOrders.length === 0 ? (
+              <EmptyState icon={<Wallet className="h-8 w-8 text-slate-300" />} title="No legacy coaching orders pending reconciliation" />
+            ) : (
+              <div className="overflow-x-auto">
+                <Table>
+                  <Thead>
+                    <Tr><Th>Order ID</Th><Th>Coach / Customer</Th><Th>Amount</Th><Th>Status</Th><Th className="text-right">Action</Th></Tr>
+                  </Thead>
+                  <Tbody>
+                    {legacyOrders.map((ord: any, idx: number) => {
+                      const oid = String(ord.orderId || ord._id || ord.id || idx);
+                      const amt = ord.amountPaise ? Math.round(ord.amountPaise / 100) : Number(ord.amountInr || ord.amount || 0);
+                      return (
+                        <Tr key={oid}>
+                          <Td className="font-mono text-xs font-semibold">{oid}</Td>
+                          <Td className="text-xs text-slate-700">{ord.coachName || ord.customerName || ord.userName || '—'}</Td>
+                          <Td className="font-bold text-slate-900">{fmt(amt)}</Td>
+                          <Td><Badge className="badge-amber">{ord.status || 'PENDING'}</Badge></Td>
+                          <Td className="text-right pr-4">
+                            <Button
+                              variant="primary"
+                              className="h-7 text-[11px] px-2.5"
+                              disabled={v3BusyId === oid}
+                              onClick={async () => {
+                                setV3Msg(null);
+                                setV3BusyId(oid);
+                                try {
+                                  await reconcileLegacyCoachingOrder(oid, {});
+                                  setV3Msg({ type: 'ok', text: `Legacy order ${oid} reconciled.` });
+                                  await loadV3Queues();
+                                } catch (e: any) {
+                                  setV3Msg({ type: 'err', text: e?.message || 'Legacy order reconciliation failed' });
+                                } finally {
+                                  setV3BusyId(null);
+                                }
+                              }}
+                            >
+                              {v3BusyId === oid ? 'Reconciling...' : 'Reconcile Order'}
+                            </Button>
+                          </Td>
+                        </Tr>
+                      );
+                    })}
+                  </Tbody>
+                </Table>
+              </div>
             )}
           </CardContent>
         </Card>

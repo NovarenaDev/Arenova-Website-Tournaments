@@ -44,8 +44,16 @@ export const getAdminBaseChange = (id: string) =>
 export const reviewAdminBaseChange = (id: string, decision: 'APPROVE' | 'REJECT', reason: string) =>
   patch(`/admin/v2/base-changes/${id}`, { decision, reason });
 
-export const approveKyc = (id: string, individualPrice: number, groupPricePerPerson: number) =>
-  put(`/admin/coaches/${id}/kyc/approve`, { individualPrice, groupPricePerPerson });
+export const approveKyc = (id: string, individualPrice?: number, groupPricePerPerson?: number) => {
+  const payload: Record<string, number> = {};
+  if (typeof individualPrice === 'number' && Number.isFinite(individualPrice) && individualPrice > 0) {
+    payload.individualPrice = individualPrice;
+  }
+  if (typeof groupPricePerPerson === 'number' && Number.isFinite(groupPricePerPerson) && groupPricePerPerson > 0) {
+    payload.groupPricePerPerson = groupPricePerPerson;
+  }
+  return put(`/admin/coaches/${id}/kyc/approve`, payload);
+};
 export const updateCoachPricing = async (id: string, individualPrice: number, groupPricePerPerson: number) => {
   const payload = {
     individualPrice,
@@ -87,7 +95,7 @@ export const updateCoachPricing = async (id: string, individualPrice: number, gr
   return updateAdminCoach(id, payload);
 };
 export const rejectKyc  = (id: string, reason: string) =>
-  put(`/admin/coaches/${id}/kyc/reject`, { kycNote: reason });
+  put(`/admin/coaches/${id}/kyc/reject`, { reason });
 export const banCoach   = (id: string, reason: string) =>
   put(`/admin/coaches/${id}/ban`, { banReason: reason });
 export const deleteAdminCoach = (id: string) => del(`/admin/coaches/${id}`);
@@ -762,4 +770,63 @@ export const recheckAdminSwapV2 = (id: string) =>
   post(`/admin/v2/swaps/${id}/recheck`, {});
 export const fundAdminEarningV2 = (id: string, data: Record<string, any> = {}) =>
   post(`/admin/v2/earnings/${id}/fund`, data);
+
+const buildQuery = (params: Record<string, any> = {}) => {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== '') q.append(k, String(v));
+  }
+  const s = q.toString();
+  return s ? `?${s}` : '';
+};
+
+export const getAdminBookingsV3 = (params: Record<string, any> = {}) =>
+  get(`/admin/v3/bookings${buildQuery(params)}`);
+export const getAdminBookingDetailV3 = (id: string) =>
+  get(`/admin/v3/bookings/${id}`);
+export const getReplacementCandidatesV3 = (id: string) =>
+  get(`/admin/v3/bookings/${id}/replacement-candidates`);
+export const proposeReplacementCoachV3 = (id: string, data: { coachId: string; reason: string }) =>
+  post(`/admin/v3/bookings/${id}/replacement-proposal`, data);
+export const closeNoReplacementV3 = (id: string, data: { reason: string }) =>
+  post(`/admin/v3/bookings/${id}/no-replacement`, data);
+export const resolveBookingReviewV3 = (id: string, data: { decision: 'RETAIN' | 'FULL_REFUND' | 'REJECT_EVIDENCE'; reason: string }) =>
+  post(`/admin/v3/bookings/${id}/review-resolution`, data);
+export const flagRatingV3 = (id: string, data: { reason: string }) =>
+  post(`/admin/v3/ratings/${id}/flag`, data);
+
+export const getPaymentExceptionsV3 = (params: Record<string, any> = {}) =>
+  get(`/admin/v3/payments/exceptions${buildQuery(params)}`);
+export const reconcilePaymentV3 = (orderId: string, data: { settlementDate?: string } = {}) =>
+  post(`/admin/v3/payments/${orderId}/reconcile`, data);
+export const getRefundsV3 = (params: Record<string, any> = {}) =>
+  get(`/admin/v3/refunds${buildQuery(params)}`);
+export const reconcileRefundV3 = (id: string, data: { action: 'APPROVE_REQUESTED' | 'RECONCILE' | 'RETRY_FAILED'; reason: string }) =>
+  post(`/admin/v3/refunds/${id}/reconcile`, data);
+
+export const getBankAccountsV3 = (params: Record<string, any> = {}) =>
+  get(`/admin/v3/bank-accounts${buildQuery(params)}`);
+export const getBankAccountDetailV3 = (id: string) =>
+  get(`/admin/v3/bank-accounts/${id}`);
+export const reviewBankAccountV3 = (id: string, data: { decision: 'VERIFIED' | 'REJECTED'; reason: string }) =>
+  post(`/admin/v3/bank-accounts/${id}/review`, data);
+
+export const getWithdrawalsV3 = (params: Record<string, any> = {}) =>
+  get(`/admin/v3/withdrawals${buildQuery(params)}`);
+export const getWithdrawalDetailV3 = (id: string) =>
+  get(`/admin/v3/withdrawals/${id}`);
+export const decideWithdrawalV3 = (id: string, data: { action: 'APPROVE' | 'PAID'; reason: string; amountPaise?: number; paidAt?: string; paymentReference?: string }) =>
+  post(`/admin/v3/withdrawals/${id}/decision`, data);
+
+export const getOperationsReportV3 = (params: Record<string, any> = {}) =>
+  get(`/admin/v3/reports/operations${buildQuery(params)}`);
+export const getFinancialPolicyV3 = () =>
+  get('/admin/v3/reports/financial-policy');
+export const updateCoachFinancialEligibilityV3 = (id: string, data: Record<string, any> = {}) =>
+  put(`/admin/v3/coaches/${id}/financial-eligibility`, data);
+
+export const getLegacyCoachingOrders = (params: Record<string, any> = {}) =>
+  get(`/admin/legacy-coaching/orders${buildQuery(params)}`);
+export const reconcileLegacyCoachingOrder = (orderId: string, data: Record<string, any> = {}) =>
+  post(`/admin/legacy-coaching/orders/${orderId}/reconcile`, data);
 
