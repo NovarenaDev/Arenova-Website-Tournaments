@@ -44,13 +44,21 @@ export const getAdminBaseChange = (id: string) =>
 export const reviewAdminBaseChange = (id: string, decision: 'APPROVE' | 'REJECT', reason: string) =>
   patch(`/admin/v2/base-changes/${id}`, { decision, reason });
 
-export const approveKyc = (id: string, individualPrice?: number, groupPricePerPerson?: number) => {
-  const payload: Record<string, number> = {};
+export const approveKyc = (
+  id: string,
+  individualPrice?: number,
+  groupPricePerPerson?: number,
+  financialConsentId?: string
+) => {
+  const payload: Record<string, any> = {};
   if (typeof individualPrice === 'number' && Number.isFinite(individualPrice) && individualPrice > 0) {
     payload.individualPrice = individualPrice;
   }
   if (typeof groupPricePerPerson === 'number' && Number.isFinite(groupPricePerPerson) && groupPricePerPerson > 0) {
     payload.groupPricePerPerson = groupPricePerPerson;
+  }
+  if (financialConsentId && financialConsentId.trim()) {
+    payload.financialConsentId = financialConsentId.trim();
   }
   return put(`/admin/coaches/${id}/kyc/approve`, payload);
 };

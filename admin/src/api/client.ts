@@ -29,6 +29,11 @@ export function extractDataList<T = any>(res: any): T[] {
   if (Array.isArray(res.bookings)) return res.bookings;
   if (Array.isArray(res.tournaments)) return res.tournaments;
   if (Array.isArray(res.venues)) return res.venues;
+  if (Array.isArray(res.bankAccounts)) return res.bankAccounts;
+  if (Array.isArray(res.accounts)) return res.accounts;
+  if (Array.isArray(res.refunds)) return res.refunds;
+  if (Array.isArray(res.exceptions)) return res.exceptions;
+  if (Array.isArray(res.orders)) return res.orders;
   if (Array.isArray(res.courts)) return res.courts;
   if (Array.isArray(res.schedules)) return res.schedules;
   if (Array.isArray(res.occurrences)) return res.occurrences;
@@ -56,6 +61,11 @@ export function extractDataList<T = any>(res: any): T[] {
     if (Array.isArray(res.data.bookings)) return res.data.bookings;
     if (Array.isArray(res.data.tournaments)) return res.data.tournaments;
     if (Array.isArray(res.data.venues)) return res.data.venues;
+    if (Array.isArray(res.data.bankAccounts)) return res.data.bankAccounts;
+    if (Array.isArray(res.data.accounts)) return res.data.accounts;
+    if (Array.isArray(res.data.refunds)) return res.data.refunds;
+    if (Array.isArray(res.data.exceptions)) return res.data.exceptions;
+    if (Array.isArray(res.data.orders)) return res.data.orders;
     if (Array.isArray(res.data.courts)) return res.data.courts;
     if (Array.isArray(res.data.schedules)) return res.data.schedules;
     if (Array.isArray(res.data.occurrences)) return res.data.occurrences;

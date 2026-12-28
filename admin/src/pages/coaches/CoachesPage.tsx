@@ -23,6 +23,7 @@ import {
   getAdminCoachingSessionsV2, cancelAdminSessionV2, getAdminSwapsV2,
   getAdminHolidaysV2, createAdminHolidayV2, deleteAdminHolidayV2, disableAdminHolidayV2,
   getAdminWorkPoliciesV2, updateAdminWorkPoliciesV2,
+  updateCoachFinancialEligibilityV3,
   getAdminOvertimeV2, createAdminOvertimeV2, reviewAdminOvertimeV2
 } from '../../api';
 import { useAuth } from '../../contexts/AuthContext';
@@ -499,7 +500,23 @@ export default function CoachesPage() {
     groupPricePerPerson: string;
     requestedIndividualPrice: number;
     requestedGroupPricePerPerson: number;
+    financialEligibilityStatus?: string;
+    financialOnboarding?: any;
+    financialConsentId?: string;
     documents: Array<{ label: string; url: string; publicId?: string; isImage: boolean }>;
+  } | null>(null);
+  const [actionCoachDetail, setActionCoachDetail] = useState<any>(null);
+  const [finEligModal, setFinEligModal] = useState<{
+    coachId: string;
+    coachName: string;
+    status: 'ELIGIBLE_LIVE' | 'BLOCKED';
+    reference: string;
+    stateCode: string;
+    supplierName: string;
+    supplierAddress: string;
+    supplierGstin: string;
+    saving: boolean;
+    error: string;
   } | null>(null);
   const [approveErrors, setApproveErrors] = useState<{ individualPrice?: string; groupPricePerPerson?: string; submit?: string }>({});
   const [approving, setApproving] = useState(false);
@@ -541,6 +558,17 @@ export default function CoachesPage() {
   const [avatarError, setAvatarError] = useState('');
 
   const [actionCoach, setActionCoach] = useState<any | null>(null);
+  useEffect(() => {
+    const cid = actionCoach ? String(actionCoach.id || (actionCoach as any)._id || '') : '';
+    if (!cid) {
+      setActionCoachDetail(null);
+      return;
+    }
+    getAdminCoach(cid).then((res: any) => {
+      const det = res?.data || res?.coach || res;
+      if (det && typeof det === 'object') setActionCoachDetail(det);
+    }).catch(() => {});
+  }, [actionCoach]);
   const [workforceModal, setWorkforceModal] = useState<{ open: boolean; tab: 'leave' | 'payroll' | 'cancellations' | 'holidays' | 'policies' | 'overtime'; loading: boolean }>({ open: false, tab: 'leave', loading: false });
   const [v2Leaves, setV2Leaves] = useState<any[]>([]);
   const [v2Payrolls, setV2Payrolls] = useState<any[]>([]);
@@ -700,6 +728,9 @@ export default function CoachesPage() {
       groupPricePerPerson: grpPrice ? String(grpPrice) : (reqGrp ? String(reqGrp) : ''),
       requestedIndividualPrice: reqInd,
       requestedGroupPricePerPerson: reqGrp,
+      financialEligibilityStatus: (coach as any).financialEligibilityStatus || '',
+      financialOnboarding: (coach as any).financialOnboarding || null,
+      financialConsentId: (coach as any).financialOnboarding?.consentId || '',
       documents: initialDocs,
     });
 
@@ -757,6 +788,9 @@ export default function CoachesPage() {
             phone: freshPhone || prev.phone,
             requestedIndividualPrice: freshReqInd,
             requestedGroupPricePerPerson: freshReqGrp,
+            financialEligibilityStatus: detail.financialEligibilityStatus ?? prev.financialEligibilityStatus,
+            financialOnboarding: detail.financialOnboarding ?? prev.financialOnboarding,
+            financialConsentId: detail.financialOnboarding?.consentId ?? prev.financialConsentId,
             individualPrice: prev.individualPrice || (freshInd ? String(freshInd) : (freshReqInd ? String(freshReqInd) : '')),
             groupPricePerPerson: prev.groupPricePerPerson || (freshGrp ? String(freshGrp) : (freshReqGrp ? String(freshReqGrp) : '')),
             documents: freshDocs.length > 0 ? freshDocs : prev.documents,
@@ -1056,17 +1090,32 @@ export default function CoachesPage() {
       }
       if (approveModal.kyc !== 'approved') {
         try {
-          await approveKyc(id, indPrice, grpPrice);
+          await approveKyc(id, indPrice, grpPrice, approveModal.financialConsentId);
         } catch (err: any) {
+          const errCode = String(err?.code || '').toUpperCase();
+          const errMsg = String(err?.message || '');
+          if (errCode === 'COACH_FINANCIAL_CONSENT_CHANGED' || errCode === 'COACH_AGREEMENT_CHANGED' || /COACH_FINANCIAL_CONSENT_CHANGED|COACH_AGREEMENT_CHANGED|consent.*changed|agreement.*changed/i.test(errMsg)) {
+            const detailRes = await getAdminCoach(id).catch(() => null);
+            const detail = detailRes?.data || detailRes?.coach || detailRes;
+            if (detail) {
+              setApproveModal(prev => prev ? {
+                ...prev,
+                financialEligibilityStatus: detail.financialEligibilityStatus ?? prev.financialEligibilityStatus,
+                financialOnboarding: detail.financialOnboarding ?? prev.financialOnboarding,
+                financialConsentId: detail.financialOnboarding?.consentId ?? prev.financialConsentId,
+              } : null);
+            }
+            throw new Error('Coach financial consent or agreement changed. Reloaded the latest coach details—please review and retry.');
+          }
           if (err?.status === 409) {
-            if (/base/i.test(String(err?.message || ''))) {
+            if (/base/i.test(errMsg)) {
               const targetCoach = coaches.find(c => (c.id || (c as any)._id) === id);
               const rawUid = targetCoach ? (typeof (targetCoach as any).userId === 'object' ? (targetCoach as any).userId?._id : (targetCoach as any).userId) : undefined;
               const freshBase = await findCoachBaseChange(id, rawUid ? String(rawUid) : undefined).catch(() => null);
               if (freshBase && freshBase.status === 'pending') {
                 await reviewAdminBaseChange(freshBase.id, 'APPROVE', baseReason.trim() || 'Location verified');
                 setBaseChangeInfo({ ...freshBase, status: 'approved' });
-                await approveKyc(id, indPrice, grpPrice);
+                await approveKyc(id, indPrice, grpPrice, approveModal.financialConsentId);
               } else {
                 throw new Error('Approve the registered coach base first: no pending base location request was found for this coach.');
               }
@@ -1074,7 +1123,7 @@ export default function CoachesPage() {
               const detailRes = await getAdminCoach(id).catch(() => null);
               const detail = detailRes?.data || detailRes?.coach || detailRes;
               const serverKyc = detail ? resolveCoachKyc(detail) : '';
-              if (serverKyc === 'approved' || /already|approved/i.test(String(err?.message || ''))) {
+              if (serverKyc === 'approved' || /already|approved/i.test(errMsg)) {
                 markCoachApprovedInState();
                 await load();
                 return;
@@ -1806,6 +1855,23 @@ export default function CoachesPage() {
               <span>·</span>
               <span className="flex items-center gap-1"><Phone className="h-3 w-3 text-gray-400" /> {approveModal?.phone || 'No phone on record'}</span>
             </div>
+            {(approveModal?.financialEligibilityStatus || approveModal?.financialOnboarding) && (
+              <div className="mt-2 pt-2 border-t border-gray-200 flex flex-wrap items-center gap-2 text-[11px]">
+                <span className="font-semibold text-gray-700">Financial Status:</span>
+                <Badge className={approveModal.financialEligibilityStatus === 'ELIGIBLE_LIVE' ? 'badge-green' : approveModal.financialEligibilityStatus === 'BLOCKED' ? 'badge-red' : 'badge-amber'}>
+                  {approveModal.financialEligibilityStatus || 'PENDING'}
+                </Badge>
+                {approveModal.financialConsentId && (
+                  <span className="font-mono text-gray-600">Consent: {approveModal.financialConsentId}</span>
+                )}
+                {approveModal.financialOnboarding?.stateCode && (
+                  <span className="text-gray-600">State: {approveModal.financialOnboarding.stateCode}</span>
+                )}
+                {approveModal.financialOnboarding?.supplierGstin && (
+                  <span className="font-mono text-gray-600">GSTIN: {approveModal.financialOnboarding.supplierGstin}</span>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="bg-slate-50 border border-slate-200/90 rounded-xl p-3.5 space-y-2.5">
@@ -2161,7 +2227,7 @@ export default function CoachesPage() {
 
       <Modal
         open={Boolean(actionCoach)}
-        onClose={() => setActionCoach(null)}
+        onClose={() => { setActionCoach(null); setActionCoachDetail(null); }}
         title="Manage Coach"
         size="md"
       >
@@ -2184,6 +2250,11 @@ export default function CoachesPage() {
                   <Badge className={actionCoach.isActive ? 'badge-green' : 'badge-red'}>
                     {actionCoach.isActive ? 'Active' : 'Banned/Inactive'}
                   </Badge>
+                  {((actionCoachDetail || actionCoach as any).financialEligibilityStatus) && (
+                    <Badge className={(actionCoachDetail || actionCoach as any).financialEligibilityStatus === 'ELIGIBLE_LIVE' ? 'badge-green' : (actionCoachDetail || actionCoach as any).financialEligibilityStatus === 'BLOCKED' ? 'badge-red' : 'badge-amber'}>
+                      {(actionCoachDetail || actionCoach as any).financialEligibilityStatus}
+                    </Badge>
+                  )}
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5 truncate">
                   {getCoachEmail(actionCoach) || 'No email'} · {getCoachPhone(actionCoach) || 'No phone'}
@@ -2192,10 +2263,57 @@ export default function CoachesPage() {
                   <span>Ind: <strong className="text-slate-900">{fmt(getCoachIndPrice(actionCoach))}</strong></span>
                   <span>Grp: <strong className="text-slate-900">{fmt(getCoachGrpPrice(actionCoach))}</strong></span>
                 </div>
+                {(actionCoachDetail?.financialOnboarding || (actionCoach as any).financialOnboarding) && (
+                  <div className="mt-2 pt-2 border-t border-slate-200 text-[11px] text-slate-600 flex flex-wrap gap-x-3 gap-y-1">
+                    {(() => {
+                      const fo = actionCoachDetail?.financialOnboarding || (actionCoach as any).financialOnboarding || {};
+                      return (
+                        <>
+                          {fo.consentId && <span>Consent: <strong className="font-mono text-slate-800">{fo.consentId}</strong></span>}
+                          {fo.supplierName && <span>Supplier: <strong className="text-slate-800">{fo.supplierName}</strong></span>}
+                          {fo.stateCode && <span>State: <strong className="text-slate-800">{fo.stateCode}</strong></span>}
+                          {fo.supplierGstin && <span>GSTIN: <strong className="font-mono text-slate-800">{fo.supplierGstin}</strong></span>}
+                        </>
+                      );
+                    })()}
+                  </div>
+                )}
               </div>
             </div>
 
             <div className="space-y-2">
+              {isSuperAdmin && (
+                <button
+                  className="w-full flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 transition-colors text-left cursor-pointer"
+                  onClick={async () => {
+                    const cid = String(actionCoach.id || (actionCoach as any)._id);
+                    const detRes = await getAdminCoach(cid).catch(() => null);
+                    const det = detRes?.data || detRes?.coach || detRes || actionCoachDetail || actionCoach;
+                    const fo = det?.financialOnboarding || {};
+                    setFinEligModal({
+                      coachId: cid,
+                      coachName: actionCoach.name || 'Coach',
+                      status: det?.financialEligibilityStatus === 'BLOCKED' ? 'BLOCKED' : 'ELIGIBLE_LIVE',
+                      reference: '',
+                      stateCode: fo.stateCode || '36',
+                      supplierName: fo.supplierName || actionCoach.name || '',
+                      supplierAddress: fo.supplierAddress || '',
+                      supplierGstin: fo.supplierGstin || '',
+                      saving: false,
+                      error: '',
+                    });
+                  }}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div className="p-2 rounded-lg bg-orange-50 text-[#F05A22]"><Coins className="h-4 w-4" /></div>
+                    <div>
+                      <p className="text-xs font-bold text-slate-900">Set Live Financial Eligibility</p>
+                      <p className="text-[11px] text-slate-500">Activate ELIGIBLE_LIVE or BLOCKED with supplier & state details</p>
+                    </div>
+                  </div>
+                  <ChevronRight className="h-4 w-4 text-slate-400" />
+                </button>
+              )}
               <button
                 className="w-full flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 transition-colors text-left cursor-pointer"
                 onClick={() => {
@@ -2537,6 +2655,110 @@ export default function CoachesPage() {
         )}
       </Modal>
 
+      <Modal open={!!finEligModal} onClose={() => setFinEligModal(null)} title={`Financial Eligibility — ${finEligModal?.coachName || ''}`} size="md">
+        {finEligModal && (
+          <div className="space-y-3">
+            {finEligModal.error && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{finEligModal.error}</div>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Status *</label>
+                <select
+                  className="input-field text-xs"
+                  value={finEligModal.status}
+                  onChange={e => setFinEligModal(p => p ? { ...p, status: e.target.value as 'ELIGIBLE_LIVE' | 'BLOCKED' } : null)}
+                >
+                  <option value="ELIGIBLE_LIVE">ELIGIBLE_LIVE</option>
+                  <option value="BLOCKED">BLOCKED</option>
+                </select>
+              </div>
+              <Input
+                label="Reference / Ticket *"
+                value={finEligModal.reference}
+                onChange={e => setFinEligModal(p => p ? { ...p, reference: e.target.value } : null)}
+                placeholder="e.g. FIN-2026-001"
+              />
+            </div>
+
+            {finEligModal.status === 'ELIGIBLE_LIVE' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Input
+                  label="State Code (2-digit) *"
+                  value={finEligModal.stateCode}
+                  onChange={e => setFinEligModal(p => p ? { ...p, stateCode: e.target.value } : null)}
+                  placeholder="e.g. 36"
+                  maxLength={2}
+                />
+                <Input
+                  label="Supplier Name *"
+                  value={finEligModal.supplierName}
+                  onChange={e => setFinEligModal(p => p ? { ...p, supplierName: e.target.value } : null)}
+                  placeholder="Coach / Supplier legal name"
+                />
+                <div className="sm:col-span-2">
+                  <Input
+                    label="Supplier Address *"
+                    value={finEligModal.supplierAddress}
+                    onChange={e => setFinEligModal(p => p ? { ...p, supplierAddress: e.target.value } : null)}
+                    placeholder="Full registered supplier address"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <Input
+                    label="Verified Supplier GSTIN (Optional)"
+                    value={finEligModal.supplierGstin}
+                    onChange={e => setFinEligModal(p => p ? { ...p, supplierGstin: e.target.value } : null)}
+                    placeholder="15-character GSTIN if applicable"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+              <Button variant="outline" onClick={() => setFinEligModal(null)} disabled={finEligModal.saving}>Cancel</Button>
+              <Button
+                variant="primary"
+                disabled={
+                  finEligModal.saving ||
+                  !finEligModal.reference.trim() ||
+                  (finEligModal.status === 'ELIGIBLE_LIVE' && (!finEligModal.stateCode.trim() || !finEligModal.supplierName.trim() || !finEligModal.supplierAddress.trim()))
+                }
+                onClick={async () => {
+                  setFinEligModal(p => p ? { ...p, saving: true, error: '' } : null);
+                  try {
+                    const payload: Record<string, any> = finEligModal.status === 'ELIGIBLE_LIVE'
+                      ? {
+                          status: 'ELIGIBLE_LIVE',
+                          reference: finEligModal.reference.trim(),
+                          stateCode: finEligModal.stateCode.trim(),
+                          supplierName: finEligModal.supplierName.trim(),
+                          supplierAddress: finEligModal.supplierAddress.trim(),
+                          ...(finEligModal.supplierGstin.trim() ? { supplierGstin: finEligModal.supplierGstin.trim() } : {}),
+                        }
+                      : {
+                          status: 'BLOCKED',
+                          reference: finEligModal.reference.trim(),
+                        };
+                    await updateCoachFinancialEligibilityV3(finEligModal.coachId, payload);
+                    const freshRes = await getAdminCoach(finEligModal.coachId).catch(() => null);
+                    const fresh = freshRes?.data || freshRes?.coach || freshRes;
+                    if (fresh) {
+                      setActionCoachDetail(fresh);
+                      setCoaches(prev => prev.map(c => (c.id === finEligModal.coachId || (c as any)._id === finEligModal.coachId) ? { ...c, ...fresh, id: c.id } : c));
+                    }
+                    setFinEligModal(null);
+                  } catch (e: any) {
+                    setFinEligModal(p => p ? { ...p, saving: false, error: e?.message || 'Failed to update financial eligibility' } : null);
+                  }
+                }}
+              >
+                {finEligModal.saving ? 'Saving...' : 'Update Eligibility'}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
       <Modal open={workforceModal.open} onClose={() => setWorkforceModal(prev => ({ ...prev, open: false }))} title="Workforce, Leave & Payroll" size="lg">
         <div className="flex flex-col gap-4">
           <div className="flex gap-2 flex-wrap">

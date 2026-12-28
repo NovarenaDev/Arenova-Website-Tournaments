@@ -20,7 +20,8 @@ import {
   getRefundsV3, reconcileRefundV3,
   getBankAccountsV3, getBankAccountDetailV3, reviewBankAccountV3,
   getWithdrawalsV3, getWithdrawalDetailV3, decideWithdrawalV3,
-  getOperationsReportV3, getFinancialPolicyV3, updateCoachFinancialEligibilityV3
+  getOperationsReportV3, getFinancialPolicyV3, updateCoachFinancialEligibilityV3,
+  getMediaSignedUrl
 } from '../../api';
 import { DisputeItem, SettlementDetail, RefundItem } from '../../types';
 import {
@@ -70,6 +71,10 @@ export default function SettlementsPage() {
   const [eligEnabled, setEligEnabled] = useState(true);
   const [eligReason, setEligReason] = useState('');
   const [v3Loading, setV3Loading] = useState(false);
+  const [bankStatusFilter, setBankStatusFilter] = useState<'ALL' | 'PENDING' | 'VERIFIED' | 'REJECTED'>('ALL');
+  const [bankProofUrl, setBankProofUrl] = useState<string>('');
+  const [bankProofLoading, setBankProofLoading] = useState(false);
+  const [bankProofError, setBankProofError] = useState<string>('');
   const [v3Modal, setV3Modal] = useState<{
     kind: 'refund' | 'bank' | 'withdrawal';
     id: string;
@@ -271,6 +276,25 @@ export default function SettlementsPage() {
     }
   }, []);
 
+  const loadBankAccountsQueue = useCallback(async (statusFilter: 'ALL' | 'PENDING' | 'VERIFIED' | 'REJECTED' = bankStatusFilter) => {
+    setV3Loading(true);
+    setV3Msg(null);
+    try {
+      const res = await getBankAccountsV3(statusFilter !== 'ALL' ? { status: statusFilter } : {});
+      let list = extractDataList<any>(res);
+      if (list.length === 0 && statusFilter === 'ALL') {
+        const pendingRes = await getBankAccountsV3({ status: 'PENDING' }).catch(() => null);
+        if (pendingRes) list = extractDataList<any>(pendingRes);
+      }
+      setV3Banks(list);
+    } catch (e: any) {
+      setV3Banks([]);
+      setV3Msg({ type: 'err', text: e?.message || 'Failed to load bank accounts' });
+    } finally {
+      setV3Loading(false);
+    }
+  }, [bankStatusFilter]);
+
   useEffect(() => {
     if (activeTab === 'disputes') loadDisputes();
     else if (activeTab === 'withdrawals') {
@@ -280,10 +304,12 @@ export default function SettlementsPage() {
       }
     }
     else if (activeTab === 'refunds') loadRefunds();
-    else if (activeTab === 'swaps_v4' || activeTab === 'disputes_v4' || activeTab === 'refunds_v4' || activeTab === 'earnings') {
+    else if (activeTab === 'bank_review') {
+      loadBankAccountsQueue();
+    } else if (activeTab === 'swaps_v4' || activeTab === 'disputes_v4' || activeTab === 'refunds_v4' || activeTab === 'earnings') {
       loadV4Tab(activeTab);
     }
-  }, [activeTab, isSuperAdmin, loadDisputes, loadWithdrawals, loadRefunds, loadV4Tab]);
+  }, [activeTab, isSuperAdmin, loadDisputes, loadWithdrawals, loadRefunds, loadV4Tab, loadBankAccountsQueue]);
 
   const handleOpenSwapCandidates = async (swapId: string) => {
     try {
@@ -615,13 +641,7 @@ export default function SettlementsPage() {
               <RotateCcw className="h-4 w-4" /> Direct Refunds
             </button>
             <button
-              onClick={async () => {
-                setActiveTab('bank_review');
-                setV3Loading(true);
-                try { const res = await getBankAccountsV3(); setV3Banks(extractDataList<any>(res)); }
-                catch (e: any) { setV3Msg({ type: 'err', text: e?.message || 'Failed to load bank accounts' }); }
-                finally { setV3Loading(false); }
-              }}
+              onClick={() => setActiveTab('bank_review')}
               className={clsx(
                 "flex items-center gap-2 pb-3 pt-1 px-3 sm:px-4 text-xs sm:text-sm font-semibold border-b-2 transition-all cursor-pointer whitespace-nowrap flex-shrink-0",
                 activeTab === 'bank_review' ? "border-[#F05A22] text-[#F05A22]" : "border-transparent text-slate-500 hover:text-slate-800"
@@ -2191,41 +2211,78 @@ export default function SettlementsPage() {
         <Card>
           <CardHeader>
             <CardTitle>Coach Bank Account Verification ({v3Banks.length})</CardTitle>
-            <Button variant="outline" className="h-8 text-xs" onClick={async () => {
-              setV3Loading(true);
-              try { const res = await getBankAccountsV3(); setV3Banks(extractDataList<any>(res)); } finally { setV3Loading(false); }
-            }}>Refresh</Button>
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex gap-1 bg-slate-100 p-0.5 rounded-lg">
+                {(['ALL', 'PENDING', 'VERIFIED', 'REJECTED'] as const).map(st => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => { setBankStatusFilter(st); loadBankAccountsQueue(st); }}
+                    className={clsx(
+                      'px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer',
+                      bankStatusFilter === st ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                    )}
+                  >
+                    {st}
+                  </button>
+                ))}
+              </div>
+              <Button variant="outline" className="h-8 text-xs" onClick={() => loadBankAccountsQueue()}>Refresh</Button>
+            </div>
           </CardHeader>
           <CardContent className="px-0 pb-0">
             {v3Loading ? <TableSkeleton rows={4} cols={5} /> : v3Banks.length === 0 ? (
               <EmptyState icon={<Shield className="h-8 w-8 text-slate-300" />} title="No bank accounts in review queue" />
             ) : (
-              <Table>
-                <Thead><Tr><Th>Account ID</Th><Th>Coach</Th><Th>Masked Account / IFSC</Th><Th>Status</Th><Th className="text-right">Review</Th></Tr></Thead>
-                <Tbody>
-                  {v3Banks.map((b: any, idx: number) => {
-                    const bid = String(b._id || b.id || idx);
-                    return (
-                      <Tr key={bid}>
-                        <Td className="font-mono text-xs">#{bid.slice(-8)}</Td>
-                        <Td className="text-xs font-medium">{b.coachName || b.coach?.name || b.accountHolderName || '—'}</Td>
-                        <Td className="font-mono text-xs">{b.maskedAccountNumber || b.accountNumberLast4 ? `****${b.accountNumberLast4 || ''}` : 'Masked'} · {b.ifsc || '—'}</Td>
-                        <Td><Badge className={b.status === 'VERIFIED' ? 'badge-green' : b.status === 'REJECTED' ? 'badge-red' : 'badge-amber'}>{b.status || 'PENDING'}</Badge></Td>
-                        <Td className="text-right pr-4">
-                          <Button variant="outline" className="h-7 text-[11px]" onClick={async () => {
-                            try {
-                              const det = await getBankAccountDetailV3(bid);
-                              setV3Modal({
-                                kind: 'bank', id: bid, detail: det?.data || det, action: 'VERIFIED', reason: '', amountPaise: '', paidAt: '', paymentReference: '', saving: false
-                              });
-                            } catch (e: any) { setV3Msg({ type: 'err', text: e?.message || 'Failed to load bank detail' }); }
-                          }}>Inspect & Review</Button>
-                        </Td>
-                      </Tr>
-                    );
-                  })}
-                </Tbody>
-              </Table>
+            <Table>
+              <Thead><Tr><Th>Account Holder</Th><Th>Masked Account / IFSC</Th><Th>Status</Th><Th>Submitted</Th><Th className="text-right">Review</Th></Tr></Thead>
+              <Tbody>
+                {v3Banks.map((b: any, idx: number) => {
+                  const bid = String(b._id || b.id || b.bankAccountId || idx);
+                  const holder = b.accountHolder || b.accountHolderName || b.coachName || b.coach?.name || '—';
+                  const last4 = b.lastFour || b.accountNumberLast4 || '';
+                  const createdStr = b.createdAt ? new Date(b.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '—';
+                  return (
+                    <Tr key={bid}>
+                      <Td>
+                        <p className="text-xs font-semibold text-slate-900">{holder}</p>
+                        {b.coachName && b.coachName !== holder && <p className="text-[10px] text-slate-500">{b.coachName}</p>}
+                      </Td>
+                      <Td className="font-mono text-xs">{last4 ? `****${last4}` : (b.maskedAccountNumber || 'Masked')} · {b.ifsc || '—'}</Td>
+                      <Td><Badge className={b.status === 'VERIFIED' ? 'badge-green' : b.status === 'REJECTED' ? 'badge-red' : 'badge-amber'}>{b.status || 'PENDING'}</Badge></Td>
+                      <Td className="text-xs text-slate-500 whitespace-nowrap">{createdStr}</Td>
+                      <Td className="text-right pr-4">
+                        <Button variant="outline" className="h-7 text-[11px]" onClick={async () => {
+                          setBankProofUrl('');
+                          setBankProofError('');
+                          try {
+                            const detRes = await getBankAccountDetailV3(bid);
+                            const det = detRes?.data || detRes;
+                            setV3Modal({
+                              kind: 'bank', id: bid, detail: det, action: 'VERIFIED', reason: '', amountPaise: '', paidAt: '', paymentReference: '', saving: false
+                            });
+                            const evRef = det?.evidenceReference || det?.proofKey || det?.documentKey || b?.evidenceReference || '';
+                            if (evRef) {
+                              setBankProofLoading(true);
+                              try {
+                                const mediaRes: any = await getMediaSignedUrl(String(evRef));
+                                const signed = mediaRes?.url || mediaRes?.signedUrl || mediaRes?.data?.url || mediaRes?.data?.signedUrl || '';
+                                if (signed) setBankProofUrl(signed);
+                                else setBankProofError('Signed proof URL was not returned.');
+                              } catch (mediaErr: any) {
+                                setBankProofError(mediaErr?.message || 'Failed to load bank proof document.');
+                              } finally {
+                                setBankProofLoading(false);
+                              }
+                            }
+                          } catch (e: any) { setV3Msg({ type: 'err', text: e?.message || 'Failed to load bank detail' }); }
+                        }}>Inspect & Review</Button>
+                      </Td>
+                    </Tr>
+                  );
+                })}
+              </Tbody>
+            </Table>
             )}
           </CardContent>
         </Card>
@@ -2378,38 +2435,57 @@ export default function SettlementsPage() {
         </div>
       )}
 
-      <Modal open={!!v3Modal} onClose={() => setV3Modal(null)} title={v3Modal?.kind === 'bank' ? 'Authorized Bank Account Review' : v3Modal?.kind === 'withdrawal' ? 'Withdrawal Decision' : 'Reconcile Direct Refund'} size="lg">
+      <Modal open={!!v3Modal} onClose={() => { setV3Modal(null); setBankProofUrl(''); setBankProofError(''); }} title={v3Modal?.kind === 'bank' ? 'Authorized Bank Account Review' : v3Modal?.kind === 'withdrawal' ? 'Withdrawal Decision' : 'Reconcile Direct Refund'} size="lg">
         {v3Modal && (
           <div className="space-y-4">
             <div className="max-h-56 overflow-y-auto rounded-xl border border-slate-200 p-3 bg-slate-50">
               <StructuredDataView data={v3Modal.detail} />
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Action / Decision *</label>
-                <select className="input-field text-xs" value={v3Modal.action} onChange={e => setV3Modal(p => p ? { ...p, action: e.target.value } : null)}>
-                  {v3Modal.kind === 'refund' && (
-                    <>
-                      <option value="APPROVE_REQUESTED">APPROVE_REQUESTED</option>
-                      <option value="RECONCILE">RECONCILE</option>
-                      <option value="RETRY_FAILED">RETRY_FAILED</option>
-                    </>
-                  )}
-                  {v3Modal.kind === 'bank' && (
-                    <>
-                      <option value="VERIFIED">VERIFIED</option>
-                      <option value="REJECTED">REJECTED</option>
-                    </>
-                  )}
-                  {v3Modal.kind === 'withdrawal' && (
-                    <>
-                      <option value="APPROVE">APPROVE</option>
-                      <option value="PAID">PAID</option>
-                    </>
-                  )}
-                </select>
+
+            {v3Modal.kind === 'bank' && (
+              <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
+                <p className="text-xs font-bold text-slate-800">Bank Proof Document</p>
+                {bankProofLoading ? (
+                  <p className="text-xs text-slate-500">Loading signed proof document...</p>
+                ) : bankProofError ? (
+                  <p className="text-xs text-rose-600">{bankProofError}</p>
+                ) : bankProofUrl ? (
+                  <div className="space-y-2">
+                    <img src={bankProofUrl} alt="Bank Proof" className="max-h-56 rounded-lg border border-slate-200 object-contain bg-slate-50" />
+                    <div>
+                      <a href={bankProofUrl} target="_blank" rel="noreferrer" className="text-xs font-semibold text-[#F05A22] hover:underline">
+                        Open Proof Document in New Tab ↗
+                      </a>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500">No bank proof document reference attached.</p>
+                )}
               </div>
-              <div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {v3Modal.kind !== 'bank' && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Action / Decision *</label>
+                  <select className="input-field text-xs" value={v3Modal.action} onChange={e => setV3Modal(p => p ? { ...p, action: e.target.value } : null)}>
+                    {v3Modal.kind === 'refund' && (
+                      <>
+                        <option value="APPROVE_REQUESTED">APPROVE_REQUESTED</option>
+                        <option value="RECONCILE">RECONCILE</option>
+                        <option value="RETRY_FAILED">RETRY_FAILED</option>
+                      </>
+                    )}
+                    {v3Modal.kind === 'withdrawal' && (
+                      <>
+                        <option value="APPROVE">APPROVE</option>
+                        <option value="PAID">PAID</option>
+                      </>
+                    )}
+                  </select>
+                </div>
+              )}
+              <div className={v3Modal.kind === 'bank' ? 'sm:col-span-2' : ''}>
                 <label className="block text-xs font-bold text-slate-700 mb-1">Reason *</label>
                 <input className="input-field text-xs" value={v3Modal.reason} onChange={e => setV3Modal(p => p ? { ...p, reason: e.target.value } : null)} placeholder="Required reason..." />
               </div>
@@ -2430,50 +2506,114 @@ export default function SettlementsPage() {
                 </div>
               </div>
             )}
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
-              <Button variant="outline" onClick={() => setV3Modal(null)} disabled={v3Modal.saving}>Cancel</Button>
-              <Button
-                variant="primary"
-                disabled={v3Modal.saving || !v3Modal.reason.trim() || (v3Modal.kind === 'withdrawal' && v3Modal.action === 'PAID' && (!v3Modal.amountPaise || !v3Modal.paymentReference.trim()))}
-                onClick={async () => {
-                  setV3Modal(p => p ? { ...p, saving: true } : null);
-                  setV3Msg(null);
-                  try {
-                    if (v3Modal.kind === 'refund') {
-                      const res: any = await reconcileRefundV3(v3Modal.id, { action: v3Modal.action as any, reason: v3Modal.reason.trim() });
-                      const ongoing = res?.status === 202 || res?.ongoing || /ongoing|queued|processing/i.test(String(res?.message || ''));
-                      setV3Msg({ type: 'ok', text: ongoing ? 'Refund reconciliation is ongoing (HTTP 202). Refresh shortly for final status.' : 'Refund reconciled.' });
-                      const listRes = await getRefundsV3();
-                      setV3Refunds(extractDataList<any>(listRes));
-                    } else if (v3Modal.kind === 'bank') {
-                      await reviewBankAccountV3(v3Modal.id, { decision: v3Modal.action as any, reason: v3Modal.reason.trim() });
-                      setV3Msg({ type: 'ok', text: `Bank account marked ${v3Modal.action}.` });
-                      const listRes = await getBankAccountsV3();
-                      setV3Banks(extractDataList<any>(listRes));
-                    } else if (v3Modal.kind === 'withdrawal') {
-                      await decideWithdrawalV3(v3Modal.id, v3Modal.action === 'PAID'
-                        ? {
-                            action: 'PAID',
-                            reason: v3Modal.reason.trim(),
-                            amountPaise: Number(v3Modal.amountPaise),
-                            paidAt: new Date(v3Modal.paidAt).toISOString(),
-                            paymentReference: v3Modal.paymentReference.trim(),
-                          }
-                        : { action: 'APPROVE', reason: v3Modal.reason.trim() }
-                      );
-                      setV3Msg({ type: 'ok', text: `Withdrawal ${v3Modal.action} recorded.` });
-                      const listRes = await getWithdrawalsV3();
-                      setV3Withdrawals(extractDataList<any>(listRes));
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 flex-wrap">
+              <Button variant="outline" onClick={() => { setV3Modal(null); setBankProofUrl(''); setBankProofError(''); }} disabled={v3Modal.saving}>Cancel</Button>
+              {v3Modal.kind === 'bank' ? (
+                <>
+                  <Button
+                    variant="danger"
+                    disabled={v3Modal.saving || !v3Modal.reason.trim()}
+                    onClick={async () => {
+                      setV3Modal(p => p ? { ...p, saving: true } : null);
+                      setV3Msg(null);
+                      try {
+                        await reviewBankAccountV3(v3Modal.id, { decision: 'REJECTED', reason: v3Modal.reason.trim() });
+                        setV3Msg({ type: 'ok', text: 'Bank account marked REJECTED.' });
+                        const listRes = await getBankAccountsV3();
+                        setV3Banks(extractDataList<any>(listRes));
+                        setV3Modal(null);
+                        setBankProofUrl('');
+                      } catch (e: any) {
+                        if (e?.status === 409) {
+                          const [detRes, listRes] = await Promise.all([
+                            getBankAccountDetailV3(v3Modal.id).catch(() => null),
+                            getBankAccountsV3().catch(() => null),
+                          ]);
+                          if (listRes) setV3Banks(extractDataList<any>(listRes));
+                          if (detRes) setV3Modal(p => p ? { ...p, detail: detRes?.data || detRes, saving: false } : null);
+                          else setV3Modal(p => p ? { ...p, saving: false } : null);
+                          setV3Msg({ type: 'err', text: 'Bank submission state changed (409). Reloaded latest submission—please review before retrying.' });
+                          return;
+                        }
+                        setV3Msg({ type: 'err', text: e?.message || 'Reject failed' });
+                        setV3Modal(p => p ? { ...p, saving: false } : null);
+                      }
+                    }}
+                  >
+                    {v3Modal.saving ? 'Submitting...' : 'Reject'}
+                  </Button>
+                  <Button
+                    variant="primary"
+                    disabled={v3Modal.saving || !v3Modal.reason.trim()}
+                    onClick={async () => {
+                      setV3Modal(p => p ? { ...p, saving: true } : null);
+                      setV3Msg(null);
+                      try {
+                        await reviewBankAccountV3(v3Modal.id, { decision: 'VERIFIED', reason: v3Modal.reason.trim() });
+                        setV3Msg({ type: 'ok', text: 'Bank account marked VERIFIED.' });
+                        const listRes = await getBankAccountsV3();
+                        setV3Banks(extractDataList<any>(listRes));
+                        setV3Modal(null);
+                        setBankProofUrl('');
+                      } catch (e: any) {
+                        if (e?.status === 409) {
+                          const [detRes, listRes] = await Promise.all([
+                            getBankAccountDetailV3(v3Modal.id).catch(() => null),
+                            getBankAccountsV3().catch(() => null),
+                          ]);
+                          if (listRes) setV3Banks(extractDataList<any>(listRes));
+                          if (detRes) setV3Modal(p => p ? { ...p, detail: detRes?.data || detRes, saving: false } : null);
+                          else setV3Modal(p => p ? { ...p, saving: false } : null);
+                          setV3Msg({ type: 'err', text: 'Bank submission state changed (409). Reloaded latest submission—please review before retrying.' });
+                          return;
+                        }
+                        setV3Msg({ type: 'err', text: e?.message || 'Verify failed' });
+                        setV3Modal(p => p ? { ...p, saving: false } : null);
+                      }
+                    }}
+                  >
+                    {v3Modal.saving ? 'Submitting...' : 'Verify (Approve)'}
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  variant="primary"
+                  disabled={v3Modal.saving || !v3Modal.reason.trim() || (v3Modal.kind === 'withdrawal' && v3Modal.action === 'PAID' && (!v3Modal.amountPaise || !v3Modal.paymentReference.trim()))}
+                  onClick={async () => {
+                    setV3Modal(p => p ? { ...p, saving: true } : null);
+                    setV3Msg(null);
+                    try {
+                      if (v3Modal.kind === 'refund') {
+                        const res: any = await reconcileRefundV3(v3Modal.id, { action: v3Modal.action as any, reason: v3Modal.reason.trim() });
+                        const ongoing = res?.status === 202 || res?.ongoing || /ongoing|queued|processing/i.test(String(res?.message || ''));
+                        setV3Msg({ type: 'ok', text: ongoing ? 'Refund reconciliation is ongoing (HTTP 202). Refresh shortly for final status.' : 'Refund reconciled.' });
+                        const listRes = await getRefundsV3();
+                        setV3Refunds(extractDataList<any>(listRes));
+                      } else if (v3Modal.kind === 'withdrawal') {
+                        await decideWithdrawalV3(v3Modal.id, v3Modal.action === 'PAID'
+                          ? {
+                              action: 'PAID',
+                              reason: v3Modal.reason.trim(),
+                              amountPaise: Number(v3Modal.amountPaise),
+                              paidAt: new Date(v3Modal.paidAt).toISOString(),
+                              paymentReference: v3Modal.paymentReference.trim(),
+                            }
+                          : { action: 'APPROVE', reason: v3Modal.reason.trim() }
+                        );
+                        setV3Msg({ type: 'ok', text: `Withdrawal ${v3Modal.action} recorded.` });
+                        const listRes = await getWithdrawalsV3();
+                        setV3Withdrawals(extractDataList<any>(listRes));
+                      }
+                      setV3Modal(null);
+                    } catch (e: any) {
+                      setV3Msg({ type: 'err', text: e?.message || 'Action failed' });
+                      setV3Modal(p => p ? { ...p, saving: false } : null);
                     }
-                    setV3Modal(null);
-                  } catch (e: any) {
-                    setV3Msg({ type: 'err', text: e?.message || 'Action failed' });
-                    setV3Modal(p => p ? { ...p, saving: false } : null);
-                  }
-                }}
-              >
-                {v3Modal.saving ? 'Submitting...' : 'Submit'}
-              </Button>
+                  }}
+                >
+                  {v3Modal.saving ? 'Submitting...' : 'Submit'}
+                </Button>
+              )}
             </div>
           </div>
         )}
