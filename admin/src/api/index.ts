@@ -62,45 +62,15 @@ export const approveKyc = (
   }
   return put(`/admin/coaches/${id}/kyc/approve`, payload);
 };
-export const updateCoachPricing = async (id: string, individualPrice: number, groupPricePerPerson: number) => {
-  const payload = {
-    individualPrice,
-    groupPricePerPerson,
-    pricing: {
-      individualPrice,
-      groupPricePerPerson,
-      individual: individualPrice,
-      group: groupPricePerPerson,
-      sessionPrice: individualPrice
-    },
-    profile: {
-      individualPrice,
-      groupPricePerPerson,
-      pricing: {
-        individualPrice,
-        groupPricePerPerson
-      }
-    },
-    sessionFee: individualPrice,
-    individualFee: individualPrice
-  };
-
-  try {
-    const res = await put(`/admin/coaches/${id}`, payload);
-    if (res && res.success !== false) return res;
-  } catch {}
-
-  try {
-    const res = await put(`/admin/coaches/${id}/pricing`, payload);
-    if (res && res.success !== false) return res;
-  } catch {}
-
-  try {
-    const res = await put(`/admin/coaches/${id}/kyc/approve`, { individualPrice, groupPricePerPerson });
-    if (res && res.success !== false) return res;
-  } catch {}
-
-  return updateAdminCoach(id, payload);
+export const updateCoachPricing = async (id: string, individualPrice?: number, groupPricePerPerson?: number) => {
+  const payload: Record<string, number> = {};
+  if (typeof individualPrice === 'number' && Number.isFinite(individualPrice) && individualPrice > 0) {
+    payload.individualPrice = individualPrice;
+  }
+  if (typeof groupPricePerPerson === 'number' && Number.isFinite(groupPricePerPerson) && groupPricePerPerson > 0) {
+    payload.groupPricePerPerson = groupPricePerPerson;
+  }
+  return put(`/admin/coaches/${id}`, payload);
 };
 export const rejectKyc  = (id: string, reason: string) =>
   put(`/admin/coaches/${id}/kyc/reject`, { reason });
@@ -167,6 +137,8 @@ export const updateTournament = async (id: string, formData: FormData) => {
 };
 
 export const deleteTournament    = (id: string) => del(`/admin/novare/tournaments/${id}`);
+export const getSports = () => get('/sports');
+
 export const updateTournamentStatus = (id: string, status: string) =>
   apiRequest(`/admin/novare/tournaments/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) });
 export const getTournamentRegistrations = (id: string, params: Record<string, any> = {}) => {
@@ -665,8 +637,24 @@ export const refundCheckoutReconciliationV2 = (id: string, reason: string) =>
 
 export const getCoachEmploymentV2 = (id: string) =>
   get(`/admin/v2/coaches/${id}/employment`);
-export const updateCoachEmploymentV2 = (id: string, month: string, payload: { type: 'TEMPORARY' | 'PERMANENT'; salaryPaise?: number }) =>
-  put(`/admin/v2/coaches/${id}/employment/${month}`, payload);
+export const updateCoachEmploymentV2 = async (id: string, month: string, payload: { type: 'TEMPORARY' | 'PERMANENT'; salaryPaise?: number }) => {
+  const body = { month, ...payload };
+  try {
+    return await put(`/admin/v2/coaches/${id}/employment`, body);
+  } catch (err: any) {
+    if (err?.status === 404) {
+      try {
+        return await post(`/admin/v2/coaches/${id}/employment`, body);
+      } catch (postErr: any) {
+        if (postErr?.status === 404) {
+          return put(`/admin/v2/coaches/${id}/employment/${month}`, payload);
+        }
+        throw postErr;
+      }
+    }
+    throw err;
+  }
+};
 
 export const getAdminLeavesV2 = (params: Record<string, any> = {}) => {
   const q = new URLSearchParams(params).toString();

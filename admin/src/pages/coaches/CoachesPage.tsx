@@ -23,7 +23,8 @@ import {
   getAdminCoachingSessionsV2, cancelAdminSessionV2, getAdminSwapsV2,
   getAdminHolidaysV2, createAdminHolidayV2, deleteAdminHolidayV2, disableAdminHolidayV2,
   getAdminWorkPoliciesV2, updateAdminWorkPoliciesV2,
-  updateCoachFinancialEligibilityV3,
+  updateCoachFinancialEligibilityV3, getSports,
+  getBankAccountsV3, getBankAccountDetailV3, reviewBankAccountV3,
   getAdminOvertimeV2, createAdminOvertimeV2, reviewAdminOvertimeV2
 } from '../../api';
 import { useAuth } from '../../contexts/AuthContext';
@@ -506,6 +507,46 @@ export default function CoachesPage() {
     documents: Array<{ label: string; url: string; publicId?: string; isImage: boolean }>;
   } | null>(null);
   const [actionCoachDetail, setActionCoachDetail] = useState<any>(null);
+  const [actionCoachEmployment, setActionCoachEmployment] = useState<any[]>([]);
+  const [coachModalTab, setCoachModalTab] = useState<'overview' | 'financial' | 'bank'>('overview');
+  const [coachBankList, setCoachBankList] = useState<any[]>([]);
+  const [coachBankLoading, setCoachBankLoading] = useState(false);
+  const [coachBankSelected, setCoachBankSelected] = useState<any>(null);
+  const [coachBankProofUrl, setCoachBankProofUrl] = useState('');
+  const [coachBankProofErr, setCoachBankProofErr] = useState('');
+  const [coachBankReason, setCoachBankReason] = useState('');
+  const [coachBankMsg, setCoachBankMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [coachBankBusy, setCoachBankBusy] = useState(false);
+  const [inlineFinForm, setInlineFinForm] = useState<{
+    status: 'ELIGIBLE_LIVE' | 'BLOCKED';
+    reference: string;
+    stateCode: string;
+    supplierName: string;
+    supplierAddress: string;
+    supplierGstin: string;
+    saving: boolean;
+    msg: { type: 'ok' | 'err'; text: string } | null;
+  }>({
+    status: 'ELIGIBLE_LIVE',
+    reference: '',
+    stateCode: '36',
+    supplierName: '',
+    supplierAddress: '',
+    supplierGstin: '',
+    saving: false,
+    msg: null,
+  });
+  const [activeSportsList, setActiveSportsList] = useState<string[]>([]);
+  const [sportsModal, setSportsModal] = useState<{
+    coachId: string;
+    coachName: string;
+    selectedSports: string[];
+    individualPrice: string;
+    groupPricePerPerson: string;
+    saving: boolean;
+    error: string;
+  } | null>(null);
+  const [empSavedMsg, setEmpSavedMsg] = useState('');
   const [finEligModal, setFinEligModal] = useState<{
     coachId: string;
     coachName: string;
@@ -530,7 +571,7 @@ export default function CoachesPage() {
     reason?: string;
   } | null>(null);
   const [baseLoading, setBaseLoading] = useState(false);
-  const [baseReason, setBaseReason] = useState('Location verified');
+  const [baseReason, setBaseReason] = useState('Registered coaching pin verified');
   const [baseBusy, setBaseBusy] = useState(false);
 
   const [pricingModal, setPricingModal] = useState<{
@@ -558,17 +599,83 @@ export default function CoachesPage() {
   const [avatarError, setAvatarError] = useState('');
 
   const [actionCoach, setActionCoach] = useState<any | null>(null);
+  const parseEmploymentList = useCallback((res: any): any[] => {
+    const raw = res?.data ?? res;
+    if (Array.isArray(raw)) return raw;
+    if (Array.isArray(raw?.records)) return raw.records;
+    if (Array.isArray(raw?.items)) return raw.items;
+    if (Array.isArray(raw?.months)) return raw.months;
+    if (Array.isArray(raw?.employment)) return raw.employment;
+    if (Array.isArray(raw?.history)) return raw.history;
+    if (raw && typeof raw === 'object' && (raw.type || raw.month)) return [raw];
+    return extractDataList<any>(res);
+  }, []);
+
+  const loadCoachBankAccounts = useCallback(async (coachObj: any, detailObj?: any) => {
+    if (!isSuperAdmin || !coachObj) return;
+    setCoachBankLoading(true);
+    setCoachBankMsg(null);
+    setCoachBankSelected(null);
+    setCoachBankProofUrl('');
+    setCoachBankProofErr('');
+    try {
+      const cid = String(coachObj.id || coachObj._id || '');
+      const uid = String(
+        (typeof coachObj.userId === 'object' ? coachObj.userId?._id : coachObj.userId) ||
+        (typeof detailObj?.userId === 'object' ? detailObj?.userId?._id : detailObj?.userId) ||
+        ''
+      );
+      const res = await getBankAccountsV3();
+      const all = extractDataList<any>(res);
+      const matched = all.filter((b: any) => {
+        const bc = String(typeof b.coachId === 'object' ? (b.coachId?._id || b.coachId?.id) : (b.coachId || ''));
+        const bu = String(typeof b.userId === 'object' ? (b.userId?._id || b.userId?.id) : (b.userId || ''));
+        return (cid && bc === cid) || (uid && bu === uid) || (uid && bc === uid);
+      });
+      setCoachBankList(matched);
+    } catch {
+      setCoachBankList([]);
+    } finally {
+      setCoachBankLoading(false);
+    }
+  }, [isSuperAdmin]);
+
   useEffect(() => {
     const cid = actionCoach ? String(actionCoach.id || (actionCoach as any)._id || '') : '';
     if (!cid) {
       setActionCoachDetail(null);
+      setActionCoachEmployment([]);
+      setCoachBankList([]);
+      setCoachModalTab('overview');
       return;
     }
+    setCoachModalTab('overview');
+    setCoachBankMsg(null);
+    setCoachBankSelected(null);
+    setCoachBankProofUrl('');
+    setCoachBankReason('');
     getAdminCoach(cid).then((res: any) => {
       const det = res?.data || res?.coach || res;
-      if (det && typeof det === 'object') setActionCoachDetail(det);
+      if (det && typeof det === 'object') {
+        setActionCoachDetail(det);
+        const fo = det.financialOnboarding || {};
+        setInlineFinForm({
+          status: det.financialEligibilityStatus === 'BLOCKED' ? 'BLOCKED' : 'ELIGIBLE_LIVE',
+          reference: '',
+          stateCode: fo.stateCode || '36',
+          supplierName: fo.supplierName || actionCoach.name || '',
+          supplierAddress: fo.supplierAddress || '',
+          supplierGstin: fo.supplierGstin || '',
+          saving: false,
+          msg: null,
+        });
+        loadCoachBankAccounts(actionCoach, det);
+      }
     }).catch(() => {});
-  }, [actionCoach]);
+    getCoachEmploymentV2(cid).then((res: any) => {
+      setActionCoachEmployment(parseEmploymentList(res));
+    }).catch(() => setActionCoachEmployment([]));
+  }, [actionCoach, parseEmploymentList, loadCoachBankAccounts]);
   const [workforceModal, setWorkforceModal] = useState<{ open: boolean; tab: 'leave' | 'payroll' | 'cancellations' | 'holidays' | 'policies' | 'overtime'; loading: boolean }>({ open: false, tab: 'leave', loading: false });
   const [v2Leaves, setV2Leaves] = useState<any[]>([]);
   const [v2Payrolls, setV2Payrolls] = useState<any[]>([]);
@@ -642,13 +749,13 @@ export default function CoachesPage() {
       loading: true,
       saving: false
     });
+    setEmpSavedMsg('');
     try {
       const [res, availRes]: any = await Promise.all([
         getCoachEmploymentV2(coachId),
         getCoachAvailabilityV2(coachId).catch(() => null),
       ]);
-      const raw = res?.data ?? res;
-      const list = Array.isArray(raw) ? raw : Array.isArray(raw?.records) ? raw.records : (raw && typeof raw === 'object' && (raw.type || raw.month) ? [raw] : []);
+      const list = parseEmploymentList(res);
       const latest = list[0];
       setEmpModal(prev => ({
         ...prev,
@@ -665,13 +772,28 @@ export default function CoachesPage() {
 
   const handleSaveEmployment = async () => {
     try {
+      setEmpSavedMsg('');
       setEmpModal(prev => ({ ...prev, saving: true }));
       const salaryNum = Number(empModal.salaryRupees);
+      const savedType = isSuperAdmin ? empModal.type : 'TEMPORARY';
       await updateCoachEmploymentV2(empModal.coachId, empModal.month, {
-        type: empModal.type,
-        ...(empModal.type === 'PERMANENT' && !Number.isNaN(salaryNum) && salaryNum > 0 ? { salaryPaise: Math.round(salaryNum * 100) } : {})
+        type: savedType,
+        ...(savedType === 'PERMANENT' && !Number.isNaN(salaryNum) && salaryNum > 0 ? { salaryPaise: Math.round(salaryNum * 100) } : {})
       });
-      setEmpModal(prev => ({ ...prev, open: false, saving: false }));
+      const freshRes = await getCoachEmploymentV2(empModal.coachId).catch(() => null);
+      const freshList = freshRes ? parseEmploymentList(freshRes) : [];
+      const fallbackRecord = {
+        month: empModal.month,
+        type: savedType,
+        ...(savedType === 'PERMANENT' && !Number.isNaN(salaryNum) && salaryNum > 0 ? { salaryPaise: Math.round(salaryNum * 100) } : {}),
+      };
+      const nextList = freshList.length > 0 ? freshList : [
+        fallbackRecord,
+        ...(Array.isArray(empModal.data) ? empModal.data.filter((d: any) => String(d.month || '') !== empModal.month) : []),
+      ];
+      setActionCoachEmployment(nextList);
+      setEmpModal(prev => ({ ...prev, data: nextList, saving: false }));
+      setEmpSavedMsg(`Saved ${empModal.month} as ${savedType}.`);
     } catch (err: any) {
       alert(err?.message || 'Failed to update employment');
       setEmpModal(prev => ({ ...prev, saving: false }));
@@ -716,7 +838,7 @@ export default function CoachesPage() {
 
     setApproveErrors({});
     setBaseChangeInfo(null);
-    setBaseReason('Location verified');
+    setBaseReason('Registered coaching pin verified');
     setBaseLoading(true);
     setApproveModal({
       id: coachId,
@@ -1036,7 +1158,11 @@ export default function CoachesPage() {
 
   const handleBaseReview = async (decision: 'APPROVE' | 'REJECT') => {
     if (!baseChangeInfo?.id) return;
-    const reasonText = baseReason.trim() || (decision === 'APPROVE' ? 'Location verified' : 'Location rejected by admin');
+    if (!baseReason.trim()) {
+      setApproveErrors({ submit: 'Please enter a non-empty reason for base pin review.' });
+      return;
+    }
+    const reasonText = baseReason.trim();
     setApproveErrors({});
     try {
       setBaseBusy(true);
@@ -1088,13 +1214,17 @@ export default function CoachesPage() {
         await reviewAdminBaseChange(baseChangeInfo.id, 'APPROVE', baseReason.trim() || 'Location verified');
         setBaseChangeInfo(prev => prev ? { ...prev, status: 'approved' } : null);
       }
+      let approveRes: any = null;
       if (approveModal.kyc !== 'approved') {
         try {
-          await approveKyc(id, indPrice, grpPrice, approveModal.financialConsentId);
+          approveRes = await approveKyc(id, indPrice, grpPrice, approveModal.financialConsentId);
         } catch (err: any) {
           const errCode = String(err?.code || '').toUpperCase();
           const errMsg = String(err?.message || '');
-          if (errCode === 'COACH_FINANCIAL_CONSENT_CHANGED' || errCode === 'COACH_AGREEMENT_CHANGED' || /COACH_FINANCIAL_CONSENT_CHANGED|COACH_AGREEMENT_CHANGED|consent.*changed|agreement.*changed/i.test(errMsg)) {
+          if (errCode === 'COACH_AGREEMENT_CHANGED' || /COACH_AGREEMENT_CHANGED/i.test(errMsg)) {
+            throw new Error('COACH_AGREEMENT_CHANGED: The coach must accept the updated terms in the Coach app first before KYC can be approved.');
+          }
+          if (errCode === 'COACH_FINANCIAL_CONSENT_CHANGED' || /COACH_FINANCIAL_CONSENT_CHANGED|consent.*changed/i.test(errMsg)) {
             const detailRes = await getAdminCoach(id).catch(() => null);
             const detail = detailRes?.data || detailRes?.coach || detailRes;
             if (detail) {
@@ -1105,7 +1235,10 @@ export default function CoachesPage() {
                 financialConsentId: detail.financialOnboarding?.consentId ?? prev.financialConsentId,
               } : null);
             }
-            throw new Error('Coach financial consent or agreement changed. Reloaded the latest coach details—please review and retry.');
+            throw new Error('COACH_FINANCIAL_CONSENT_CHANGED: Reloaded the latest coach submission—please review and retry.');
+          }
+          if (err?.status === 503) {
+            throw new Error('Private file verification returned HTTP 503. Please keep this review open and retry in a moment.');
           }
           if (err?.status === 409) {
             if (/base/i.test(errMsg)) {
@@ -1113,9 +1246,9 @@ export default function CoachesPage() {
               const rawUid = targetCoach ? (typeof (targetCoach as any).userId === 'object' ? (targetCoach as any).userId?._id : (targetCoach as any).userId) : undefined;
               const freshBase = await findCoachBaseChange(id, rawUid ? String(rawUid) : undefined).catch(() => null);
               if (freshBase && freshBase.status === 'pending') {
-                await reviewAdminBaseChange(freshBase.id, 'APPROVE', baseReason.trim() || 'Location verified');
+                await reviewAdminBaseChange(freshBase.id, 'APPROVE', baseReason.trim() || 'Registered coaching pin verified');
                 setBaseChangeInfo({ ...freshBase, status: 'approved' });
-                await approveKyc(id, indPrice, grpPrice, approveModal.financialConsentId);
+                approveRes = await approveKyc(id, indPrice, grpPrice, approveModal.financialConsentId);
               } else {
                 throw new Error('Approve the registered coach base first: no pending base location request was found for this coach.');
               }
@@ -1134,6 +1267,18 @@ export default function CoachesPage() {
             throw err;
           }
         }
+      }
+
+      const returnedElig = approveRes?.data?.financialEligibilityStatus || approveRes?.financialEligibilityStatus || '';
+      if (returnedElig === 'PENDING_REVIEW') {
+        setApproveErrors({ submit: 'KYC approved, but financialEligibilityStatus is PENDING_REVIEW. Check that financialConsentId and versioned financialDetails were submitted.' });
+        await load();
+        return;
+      }
+      if (returnedElig === 'BLOCKED') {
+        setApproveErrors({ submit: 'KYC approved, but financialEligibilityStatus is BLOCKED. Use Manage Coach → Financial Eligibility for exceptional review.' });
+        await load();
+        return;
       }
 
       await getAdminCoach(id).catch(() => null);
@@ -1856,19 +2001,27 @@ export default function CoachesPage() {
               <span className="flex items-center gap-1"><Phone className="h-3 w-3 text-gray-400" /> {approveModal?.phone || 'No phone on record'}</span>
             </div>
             {(approveModal?.financialEligibilityStatus || approveModal?.financialOnboarding) && (
-              <div className="mt-2 pt-2 border-t border-gray-200 flex flex-wrap items-center gap-2 text-[11px]">
-                <span className="font-semibold text-gray-700">Financial Status:</span>
-                <Badge className={approveModal.financialEligibilityStatus === 'ELIGIBLE_LIVE' ? 'badge-green' : approveModal.financialEligibilityStatus === 'BLOCKED' ? 'badge-red' : 'badge-amber'}>
-                  {approveModal.financialEligibilityStatus || 'PENDING'}
-                </Badge>
-                {approveModal.financialConsentId && (
-                  <span className="font-mono text-gray-600">Consent: {approveModal.financialConsentId}</span>
-                )}
-                {approveModal.financialOnboarding?.stateCode && (
-                  <span className="text-gray-600">State: {approveModal.financialOnboarding.stateCode}</span>
-                )}
-                {approveModal.financialOnboarding?.supplierGstin && (
-                  <span className="font-mono text-gray-600">GSTIN: {approveModal.financialOnboarding.supplierGstin}</span>
+              <div className="mt-2 pt-2 border-t border-gray-200 space-y-1 text-[11px]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-gray-700">Financial Status:</span>
+                  <Badge className={approveModal.financialEligibilityStatus === 'ELIGIBLE_LIVE' ? 'badge-green' : approveModal.financialEligibilityStatus === 'BLOCKED' ? 'badge-red' : 'badge-amber'}>
+                    {approveModal.financialEligibilityStatus || 'PENDING'}
+                  </Badge>
+                  {approveModal.financialConsentId && (
+                    <span className="font-mono text-gray-600">Consent: {approveModal.financialConsentId}</span>
+                  )}
+                  {approveModal.financialOnboarding?.agreementVersion && (
+                    <span className="text-gray-600">Agreement: v{approveModal.financialOnboarding.agreementVersion}</span>
+                  )}
+                </div>
+                {(approveModal.financialOnboarding?.supplierName || approveModal.financialOnboarding?.stateCode || approveModal.financialOnboarding?.supplierGstin) && (
+                  <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-gray-600">
+                    {approveModal.financialOnboarding?.supplierName && <span>Supplier: <strong className="text-gray-800">{approveModal.financialOnboarding.supplierName}</strong></span>}
+                    {approveModal.financialOnboarding?.supplierAddress && <span>Address: <strong className="text-gray-800">{approveModal.financialOnboarding.supplierAddress}</strong></span>}
+                    {approveModal.financialOnboarding?.stateCode && <span>State: <strong className="text-gray-800">{approveModal.financialOnboarding.stateCode}</strong></span>}
+                    {approveModal.financialOnboarding?.gstRegistration && <span>GST Reg: <strong className="text-gray-800">{String(approveModal.financialOnboarding.gstRegistration)}</strong></span>}
+                    {approveModal.financialOnboarding?.supplierGstin && <span>GSTIN: <strong className="font-mono text-gray-800">{approveModal.financialOnboarding.supplierGstin}</strong></span>}
+                  </div>
                 )}
               </div>
             )}
@@ -2229,7 +2382,7 @@ export default function CoachesPage() {
         open={Boolean(actionCoach)}
         onClose={() => { setActionCoach(null); setActionCoachDetail(null); }}
         title="Manage Coach"
-        size="md"
+        size="lg"
       >
         {actionCoach && (
           <div className="space-y-4">
@@ -2247,41 +2400,299 @@ export default function CoachesPage() {
                   }>
                     KYC: {actionCoach.kyc || 'Pending'}
                   </Badge>
-                  <Badge className={actionCoach.isActive ? 'badge-green' : 'badge-red'}>
-                    {actionCoach.isActive ? 'Active' : 'Banned/Inactive'}
+                  <Badge className={(actionCoachDetail || actionCoach as any).financialEligibilityStatus === 'ELIGIBLE_LIVE' ? 'badge-green' : (actionCoachDetail || actionCoach as any).financialEligibilityStatus === 'BLOCKED' ? 'badge-red' : 'badge-amber'}>
+                    {(actionCoachDetail || actionCoach as any).financialEligibilityStatus || 'FINANCIAL: PENDING'}
                   </Badge>
-                  {((actionCoachDetail || actionCoach as any).financialEligibilityStatus) && (
-                    <Badge className={(actionCoachDetail || actionCoach as any).financialEligibilityStatus === 'ELIGIBLE_LIVE' ? 'badge-green' : (actionCoachDetail || actionCoach as any).financialEligibilityStatus === 'BLOCKED' ? 'badge-red' : 'badge-amber'}>
-                      {(actionCoachDetail || actionCoach as any).financialEligibilityStatus}
+                  {isSuperAdmin && (
+                    <Badge className={coachBankList[0]?.status === 'VERIFIED' ? 'badge-green' : coachBankList[0]?.status === 'REJECTED' ? 'badge-red' : 'badge-amber'}>
+                      Bank: {coachBankList[0]?.status || 'Not Submitted'}
                     </Badge>
                   )}
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5 truncate">
                   {getCoachEmail(actionCoach) || 'No email'} · {getCoachPhone(actionCoach) || 'No phone'}
                 </p>
-                <div className="flex items-center gap-3 mt-1.5 text-xs text-slate-700">
-                  <span>Ind: <strong className="text-slate-900">{fmt(getCoachIndPrice(actionCoach))}</strong></span>
-                  <span>Grp: <strong className="text-slate-900">{fmt(getCoachGrpPrice(actionCoach))}</strong></span>
-                </div>
-                {(actionCoachDetail?.financialOnboarding || (actionCoach as any).financialOnboarding) && (
-                  <div className="mt-2 pt-2 border-t border-slate-200 text-[11px] text-slate-600 flex flex-wrap gap-x-3 gap-y-1">
-                    {(() => {
-                      const fo = actionCoachDetail?.financialOnboarding || (actionCoach as any).financialOnboarding || {};
-                      return (
-                        <>
-                          {fo.consentId && <span>Consent: <strong className="font-mono text-slate-800">{fo.consentId}</strong></span>}
-                          {fo.supplierName && <span>Supplier: <strong className="text-slate-800">{fo.supplierName}</strong></span>}
-                          {fo.stateCode && <span>State: <strong className="text-slate-800">{fo.stateCode}</strong></span>}
-                          {fo.supplierGstin && <span>GSTIN: <strong className="font-mono text-slate-800">{fo.supplierGstin}</strong></span>}
-                        </>
-                      );
-                    })()}
-                  </div>
-                )}
               </div>
             </div>
 
+            {isSuperAdmin && (
+              <div className="flex gap-1.5 flex-wrap border-b border-slate-200 pb-2.5">
+                <FilterPill label="Overview & Actions" active={coachModalTab === 'overview'} onClick={() => setCoachModalTab('overview')} />
+                <FilterPill label="Financial Eligibility" active={coachModalTab === 'financial'} onClick={() => setCoachModalTab('financial')} />
+                <FilterPill label={`Bank Account (${coachBankList.length})`} active={coachModalTab === 'bank'} onClick={() => setCoachModalTab('bank')} />
+              </div>
+            )}
+
+            {coachModalTab === 'financial' && isSuperAdmin && (
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+                {inlineFinForm.msg && (
+                  <div className={inlineFinForm.msg.type === 'ok'
+                    ? 'rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800'
+                    : 'rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700'}>
+                    {inlineFinForm.msg.text}
+                  </div>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Status *</label>
+                    <select
+                      className="input-field text-xs"
+                      value={inlineFinForm.status}
+                      onChange={e => setInlineFinForm(p => ({ ...p, status: e.target.value as 'ELIGIBLE_LIVE' | 'BLOCKED' }))}
+                    >
+                      <option value="ELIGIBLE_LIVE">ELIGIBLE_LIVE</option>
+                      <option value="BLOCKED">BLOCKED</option>
+                    </select>
+                  </div>
+                  <Input
+                    label="Reference / Ticket *"
+                    value={inlineFinForm.reference}
+                    onChange={e => setInlineFinForm(p => ({ ...p, reference: e.target.value }))}
+                    placeholder="e.g. FIN-2026-001"
+                  />
+                </div>
+                {inlineFinForm.status === 'ELIGIBLE_LIVE' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <Input label="State Code (2-digit) *" value={inlineFinForm.stateCode} onChange={e => setInlineFinForm(p => ({ ...p, stateCode: e.target.value }))} placeholder="36" maxLength={2} />
+                    <Input label="Supplier Name *" value={inlineFinForm.supplierName} onChange={e => setInlineFinForm(p => ({ ...p, supplierName: e.target.value }))} placeholder="Coach legal name" />
+                    <div className="sm:col-span-2">
+                      <Input label="Supplier Address *" value={inlineFinForm.supplierAddress} onChange={e => setInlineFinForm(p => ({ ...p, supplierAddress: e.target.value }))} placeholder="Full supplier address" />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <Input label="Verified Supplier GSTIN (Optional)" value={inlineFinForm.supplierGstin} onChange={e => setInlineFinForm(p => ({ ...p, supplierGstin: e.target.value }))} placeholder="15-char GSTIN if applicable" />
+                    </div>
+                  </div>
+                )}
+                <div className="flex justify-end">
+                  <Button
+                    variant="primary"
+                    disabled={
+                      inlineFinForm.saving ||
+                      !inlineFinForm.reference.trim() ||
+                      (inlineFinForm.status === 'ELIGIBLE_LIVE' && (!inlineFinForm.stateCode.trim() || !inlineFinForm.supplierName.trim() || !inlineFinForm.supplierAddress.trim()))
+                    }
+                    onClick={async () => {
+                      const cid = String(actionCoach.id || (actionCoach as any)._id);
+                      setInlineFinForm(p => ({ ...p, saving: true, msg: null }));
+                      try {
+                        const payload: Record<string, any> = inlineFinForm.status === 'ELIGIBLE_LIVE'
+                          ? {
+                              status: 'ELIGIBLE_LIVE',
+                              reference: inlineFinForm.reference.trim(),
+                              stateCode: inlineFinForm.stateCode.trim(),
+                              supplierName: inlineFinForm.supplierName.trim(),
+                              supplierAddress: inlineFinForm.supplierAddress.trim(),
+                              ...(inlineFinForm.supplierGstin.trim() ? { supplierGstin: inlineFinForm.supplierGstin.trim() } : {}),
+                            }
+                          : { status: 'BLOCKED', reference: inlineFinForm.reference.trim() };
+                        await updateCoachFinancialEligibilityV3(cid, payload);
+                        const freshRes = await getAdminCoach(cid).catch(() => null);
+                        const fresh = freshRes?.data || freshRes?.coach || freshRes;
+                        if (fresh) {
+                          setActionCoachDetail(fresh);
+                          setCoaches(prev => prev.map(c => (c.id === cid || (c as any)._id === cid) ? { ...c, ...fresh, id: c.id } : c));
+                        }
+                        setInlineFinForm(p => ({ ...p, saving: false, msg: { type: 'ok', text: `Financial eligibility updated to ${fresh?.financialEligibilityStatus || inlineFinForm.status}.` } }));
+                      } catch (e: any) {
+                        setInlineFinForm(p => ({ ...p, saving: false, msg: { type: 'err', text: e?.message || 'Failed to update financial eligibility' } }));
+                      }
+                    }}
+                  >
+                    {inlineFinForm.saving ? 'Saving...' : 'Save Financial Eligibility'}
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {coachModalTab === 'bank' && isSuperAdmin && (
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-slate-800">Coach Bank Account Verification</p>
+                  <Button variant="outline" className="h-7 text-[11px]" onClick={() => loadCoachBankAccounts(actionCoach, actionCoachDetail)}>Refresh</Button>
+                </div>
+                {coachBankMsg && (
+                  <div className={coachBankMsg.type === 'ok'
+                    ? 'rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800'
+                    : 'rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700'}>
+                    {coachBankMsg.text}
+                  </div>
+                )}
+                {coachBankLoading ? (
+                  <p className="text-xs text-slate-500 py-4 text-center">Loading bank submissions...</p>
+                ) : coachBankList.length === 0 ? (
+                  <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-xl p-3">
+                    No bank account submitted by this coach yet. Once the coach submits their bank details and proof document in the Coach App, it will appear right here for verification.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {coachBankList.map((b: any, idx: number) => {
+                      const bid = String(b._id || b.id || b.bankAccountId || idx);
+                      const last4 = b.lastFour || b.accountNumberLast4 || '';
+                      return (
+                        <div key={bid} className="rounded-xl border border-slate-200 bg-slate-50 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div>
+                            <p className="font-semibold text-slate-900">{b.accountHolder || b.accountHolderName || actionCoach.name}</p>
+                            <p className="font-mono text-[11px] text-slate-600">{last4 ? `****${last4}` : 'Masked'} · {b.ifsc || '—'}</p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <Badge className={b.status === 'VERIFIED' ? 'badge-green' : b.status === 'REJECTED' ? 'badge-red' : 'badge-amber'}>{b.status || 'PENDING'}</Badge>
+                            <Button variant="outline" className="h-7 text-[11px] bg-white" onClick={async () => {
+                              setCoachBankMsg(null);
+                              setCoachBankProofUrl('');
+                              setCoachBankProofErr('');
+                              try {
+                                const detRes = await getBankAccountDetailV3(bid);
+                                const det = detRes?.data || detRes;
+                                setCoachBankSelected({ id: bid, detail: det });
+                                const evRef = det?.evidenceReference || det?.proofKey || det?.documentKey || b?.evidenceReference || '';
+                                if (evRef) {
+                                  try {
+                                    const mRes: any = await getMediaSignedUrl(String(evRef));
+                                    const u = mRes?.url || mRes?.signedUrl || mRes?.data?.url || mRes?.data?.signedUrl || '';
+                                    if (u) setCoachBankProofUrl(u);
+                                    else setCoachBankProofErr('Signed proof URL not returned.');
+                                  } catch (mErr: any) {
+                                    setCoachBankProofErr(mErr?.message || 'Failed to load bank proof.');
+                                  }
+                                }
+                              } catch (e: any) { setCoachBankMsg({ type: 'err', text: e?.message || 'Failed to load bank detail' }); }
+                            }}>Inspect & Review</Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    {coachBankSelected && (
+                      <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-3">
+                        <div className="max-h-44 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                          <StructuredDataView data={coachBankSelected.detail} />
+                        </div>
+                        {coachBankProofErr && <p className="text-xs text-rose-600">{coachBankProofErr}</p>}
+                        {coachBankProofUrl && (
+                          <div className="space-y-1.5">
+                            <img src={coachBankProofUrl} alt="Bank Proof" className="max-h-48 rounded-lg border border-slate-200 object-contain bg-slate-50" />
+                            <a href={coachBankProofUrl} target="_blank" rel="noreferrer" className="text-xs font-semibold text-[#F05A22] hover:underline inline-block">
+                              Open Proof Document ↗
+                            </a>
+                          </div>
+                        )}
+                        <Input label="Review Reason *" value={coachBankReason} onChange={e => setCoachBankReason(e.target.value)} placeholder="e.g. Ownership and details verified" />
+                        <div className="flex justify-end gap-2">
+                          <Button variant="danger" disabled={coachBankBusy || !coachBankReason.trim()} onClick={async () => {
+                            setCoachBankBusy(true);
+                            setCoachBankMsg(null);
+                            try {
+                              await reviewBankAccountV3(coachBankSelected.id, { decision: 'REJECTED', reason: coachBankReason.trim() });
+                              setCoachBankMsg({ type: 'ok', text: 'Bank account rejected.' });
+                              setCoachBankSelected(null);
+                              setCoachBankProofUrl('');
+                              await loadCoachBankAccounts(actionCoach, actionCoachDetail);
+                            } catch (e: any) {
+                              if (e?.status === 409) {
+                                await loadCoachBankAccounts(actionCoach, actionCoachDetail);
+                                setCoachBankMsg({ type: 'err', text: 'Bank status changed (409). Reloaded latest submission.' });
+                              } else {
+                                setCoachBankMsg({ type: 'err', text: e?.message || 'Reject failed' });
+                              }
+                            } finally { setCoachBankBusy(false); }
+                          }}>Reject</Button>
+                          <Button variant="primary" disabled={coachBankBusy || !coachBankReason.trim()} onClick={async () => {
+                            setCoachBankBusy(true);
+                            setCoachBankMsg(null);
+                            try {
+                              await reviewBankAccountV3(coachBankSelected.id, { decision: 'VERIFIED', reason: coachBankReason.trim() });
+                              setCoachBankMsg({ type: 'ok', text: 'Bank account verified.' });
+                              setCoachBankSelected(null);
+                              setCoachBankProofUrl('');
+                              await loadCoachBankAccounts(actionCoach, actionCoachDetail);
+                            } catch (e: any) {
+                              if (e?.status === 409) {
+                                await loadCoachBankAccounts(actionCoach, actionCoachDetail);
+                                setCoachBankMsg({ type: 'err', text: 'Bank status changed (409). Reloaded latest submission.' });
+                              } else {
+                                setCoachBankMsg({ type: 'err', text: e?.message || 'Verify failed' });
+                              }
+                            } finally { setCoachBankBusy(false); }
+                          }}>Verify (Approve)</Button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {coachModalTab === 'overview' && (
+            <>
+            <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs space-y-2">
+              <div className="flex items-center gap-4 flex-wrap text-slate-700">
+                <span>Ind: <strong className="text-slate-900">{fmt(getCoachIndPrice(actionCoachDetail || actionCoach))}</strong></span>
+                <span>Grp: <strong className="text-slate-900">{fmt(getCoachGrpPrice(actionCoachDetail || actionCoach))}</strong></span>
+                <span>Emp: <strong className="text-slate-900">{actionCoachEmployment[0]?.type || (actionCoachDetail as any)?.employmentType || 'TEMPORARY'}</strong></span>
+                <span>Account: <strong className={actionCoach.isActive ? 'text-emerald-700' : 'text-rose-700'}>{actionCoach.isActive ? 'Active' : 'Banned/Inactive'}</strong></span>
+              </div>
+              {(() => {
+                const src = actionCoachDetail || actionCoach;
+                const spList = Array.isArray(src?.profile?.sports) ? src.profile.sports : (Array.isArray(src?.sports) ? src.sports : []);
+                const rb = src?.registeredBase || src?.approvedBase || src?.registeredBaseLocation || src?.baseLocation || src?.base || {};
+                const coords = Array.isArray(rb?.coordinates) ? rb.coordinates : (Array.isArray(src?.location?.coordinates) ? src.location.coordinates : null);
+                const bLat = rb?.lat ?? rb?.latitude ?? src?.baseLat ?? (coords ? coords[1] : undefined);
+                const bLng = rb?.lng ?? rb?.longitude ?? src?.baseLng ?? (coords ? coords[0] : undefined);
+                const hasBase = bLat !== undefined && bLng !== undefined && (Number(bLat) !== 0 || Number(bLng) !== 0);
+                const fo = src?.financialOnboarding || {};
+                return (
+                  <div className="space-y-1.5 text-[11px] text-slate-600">
+                    {spList.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {spList.map((sp: string) => <Badge key={sp} className="badge-blue">{sp}</Badge>)}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap gap-x-4 gap-y-1">
+                      <span>
+                        Registered Base:{' '}
+                        {hasBase ? <strong className="text-emerald-700">Approved ({Number(bLat).toFixed(4)}, {Number(bLng).toFixed(4)})</strong> : <strong className="text-amber-700">Not approved / missing</strong>}
+                      </span>
+                      {fo.consentId && <span>Consent: <strong className="font-mono text-slate-800">{fo.consentId}</strong></span>}
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+
             <div className="space-y-2">
+              {isSuperAdmin && (
+                <button
+                  className="w-full flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 transition-colors text-left cursor-pointer"
+                  onClick={async () => {
+                    const cid = String(actionCoach.id || (actionCoach as any)._id);
+                    const src = actionCoachDetail || actionCoach;
+                    const curSports = Array.isArray(src?.profile?.sports) ? src.profile.sports : (Array.isArray(src?.sports) ? src.sports : []);
+                    if (activeSportsList.length === 0) {
+                      const spRes = await getSports().catch(() => null);
+                      const names = extractDataList<any>(spRes).map((s: any) => typeof s === 'string' ? s : (s?.name || s?.title || '')).filter(Boolean);
+                      setActiveSportsList(names.length > 0 ? names : ['Badminton', 'Tennis', 'Cricket', 'Football', 'Swimming', 'Basketball']);
+                    }
+                    setSportsModal({
+                      coachId: cid,
+                      coachName: actionCoach.name || 'Coach',
+                      selectedSports: curSports,
+                      individualPrice: String(getCoachIndPrice(src) || ''),
+                      groupPricePerPerson: String(getCoachGrpPrice(src) || ''),
+                      saving: false,
+                      error: '',
+                    });
+                  }}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div className="p-2 rounded-lg bg-blue-50 text-blue-600"><Award className="h-4 w-4" /></div>
+                    <div>
+                      <p className="text-xs font-bold text-slate-900">Edit Sports & Pricing</p>
+                      <p className="text-[11px] text-slate-500">Update active sports and session pricing</p>
+                    </div>
+                  </div>
+                  <ChevronRight className="h-4 w-4 text-slate-400" />
+                </button>
+              )}
               {isSuperAdmin && (
                 <button
                   className="w-full flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 transition-colors text-left cursor-pointer"
@@ -2468,6 +2879,8 @@ export default function CoachesPage() {
                 </button>
               </div>
             </div>
+            </>
+            )}
           </div>
         )}
       </Modal>
@@ -2583,6 +2996,11 @@ export default function CoachesPage() {
           <p className="text-xs text-slate-500 py-6 text-center">Loading employment history...</p>
         ) : (
           <div className="flex flex-col gap-3">
+            {empSavedMsg && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+                {empSavedMsg}
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Month (YYYY-MM)</label>
@@ -2759,6 +3177,82 @@ export default function CoachesPage() {
           </div>
         )}
       </Modal>
+      <Modal open={!!sportsModal} onClose={() => setSportsModal(null)} title={`Edit Sports & Pricing — ${sportsModal?.coachName || ''}`} size="md">
+        {sportsModal && (
+          <div className="space-y-4">
+            {sportsModal.error && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{sportsModal.error}</div>
+            )}
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">Active Sports</label>
+              <div className="flex flex-wrap gap-1.5">
+                {Array.from(new Set([...activeSportsList, ...sportsModal.selectedSports])).map(sp => {
+                  const active = sportsModal.selectedSports.includes(sp);
+                  return (
+                    <button
+                      key={sp}
+                      type="button"
+                      onClick={() => setSportsModal(p => p ? {
+                        ...p,
+                        selectedSports: active ? p.selectedSports.filter(x => x !== sp) : [...p.selectedSports, sp],
+                      } : null)}
+                      className={active
+                        ? 'px-3 py-1 rounded-full text-xs font-semibold bg-orange-50 text-[#c2410c] border border-[#fdba74] cursor-pointer'
+                        : 'px-3 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200 cursor-pointer'}
+                    >
+                      {sp}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Input
+                label="Individual Price (₹)"
+                type="number"
+                value={sportsModal.individualPrice}
+                onChange={e => setSportsModal(p => p ? { ...p, individualPrice: e.target.value } : null)}
+              />
+              <Input
+                label="Group Price / Person (₹)"
+                type="number"
+                value={sportsModal.groupPricePerPerson}
+                onChange={e => setSportsModal(p => p ? { ...p, groupPricePerPerson: e.target.value } : null)}
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+              <Button variant="outline" onClick={() => setSportsModal(null)} disabled={sportsModal.saving}>Cancel</Button>
+              <Button
+                variant="primary"
+                disabled={sportsModal.saving || sportsModal.selectedSports.length === 0}
+                onClick={async () => {
+                  setSportsModal(p => p ? { ...p, saving: true, error: '' } : null);
+                  try {
+                    const ind = Number(sportsModal.individualPrice);
+                    const grp = Number(sportsModal.groupPricePerPerson);
+                    await updateAdminCoach(sportsModal.coachId, {
+                      sports: sportsModal.selectedSports,
+                      ...(Number.isFinite(ind) && ind > 0 ? { individualPrice: ind } : {}),
+                      ...(Number.isFinite(grp) && grp > 0 ? { groupPricePerPerson: grp } : {}),
+                    });
+                    const freshRes = await getAdminCoach(sportsModal.coachId).catch(() => null);
+                    const fresh = freshRes?.data || freshRes?.coach || freshRes;
+                    if (fresh) {
+                      setActionCoachDetail(fresh);
+                      setCoaches(prev => prev.map(c => (c.id === sportsModal.coachId || (c as any)._id === sportsModal.coachId) ? { ...c, ...fresh, id: c.id } : c));
+                    }
+                    setSportsModal(null);
+                  } catch (e: any) {
+                    setSportsModal(p => p ? { ...p, saving: false, error: e?.message || 'Failed to update coach sports/pricing' } : null);
+                  }
+                }}
+              >
+                {sportsModal.saving ? 'Saving...' : 'Save Changes'}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
       <Modal open={workforceModal.open} onClose={() => setWorkforceModal(prev => ({ ...prev, open: false }))} title="Workforce, Leave & Payroll" size="lg">
         <div className="flex flex-col gap-4">
           <div className="flex gap-2 flex-wrap">
@@ -2888,6 +3382,39 @@ export default function CoachesPage() {
                             }}>Pay</Button>
                           )}
                           {isSuperAdmin && (
+                <button
+                  className="w-full flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 transition-colors text-left cursor-pointer"
+                  onClick={async () => {
+                    const cid = String(actionCoach.id || (actionCoach as any)._id);
+                    const src = actionCoachDetail || actionCoach;
+                    const curSports = Array.isArray(src?.profile?.sports) ? src.profile.sports : (Array.isArray(src?.sports) ? src.sports : []);
+                    if (activeSportsList.length === 0) {
+                      const spRes = await getSports().catch(() => null);
+                      const names = extractDataList<any>(spRes).map((s: any) => typeof s === 'string' ? s : (s?.name || s?.title || '')).filter(Boolean);
+                      setActiveSportsList(names.length > 0 ? names : ['Badminton', 'Tennis', 'Cricket', 'Football', 'Swimming', 'Basketball']);
+                    }
+                    setSportsModal({
+                      coachId: cid,
+                      coachName: actionCoach.name || 'Coach',
+                      selectedSports: curSports,
+                      individualPrice: String(getCoachIndPrice(src) || ''),
+                      groupPricePerPerson: String(getCoachGrpPrice(src) || ''),
+                      saving: false,
+                      error: '',
+                    });
+                  }}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div className="p-2 rounded-lg bg-blue-50 text-blue-600"><Award className="h-4 w-4" /></div>
+                    <div>
+                      <p className="text-xs font-bold text-slate-900">Edit Sports & Pricing</p>
+                      <p className="text-[11px] text-slate-500">Update active sports and session pricing</p>
+                    </div>
+                  </div>
+                  <ChevronRight className="h-4 w-4 text-slate-400" />
+                </button>
+              )}
+              {isSuperAdmin && (
                             <Button variant="danger" className="h-7 text-[10px] px-2" onClick={async () => {
                               try { await closeAdminPayrollV2(id, 'Closed by admin'); await loadWorkforceTab('payroll'); }
                               catch (e: any) { alert(e?.message || 'Failed'); }
@@ -2913,6 +3440,39 @@ export default function CoachesPage() {
                     </div>
                     <div className="flex gap-1 flex-shrink-0">
                       {isSuperAdmin && (
+                <button
+                  className="w-full flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 transition-colors text-left cursor-pointer"
+                  onClick={async () => {
+                    const cid = String(actionCoach.id || (actionCoach as any)._id);
+                    const src = actionCoachDetail || actionCoach;
+                    const curSports = Array.isArray(src?.profile?.sports) ? src.profile.sports : (Array.isArray(src?.sports) ? src.sports : []);
+                    if (activeSportsList.length === 0) {
+                      const spRes = await getSports().catch(() => null);
+                      const names = extractDataList<any>(spRes).map((s: any) => typeof s === 'string' ? s : (s?.name || s?.title || '')).filter(Boolean);
+                      setActiveSportsList(names.length > 0 ? names : ['Badminton', 'Tennis', 'Cricket', 'Football', 'Swimming', 'Basketball']);
+                    }
+                    setSportsModal({
+                      coachId: cid,
+                      coachName: actionCoach.name || 'Coach',
+                      selectedSports: curSports,
+                      individualPrice: String(getCoachIndPrice(src) || ''),
+                      groupPricePerPerson: String(getCoachGrpPrice(src) || ''),
+                      saving: false,
+                      error: '',
+                    });
+                  }}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div className="p-2 rounded-lg bg-blue-50 text-blue-600"><Award className="h-4 w-4" /></div>
+                    <div>
+                      <p className="text-xs font-bold text-slate-900">Edit Sports & Pricing</p>
+                      <p className="text-[11px] text-slate-500">Update active sports and session pricing</p>
+                    </div>
+                  </div>
+                  <ChevronRight className="h-4 w-4 text-slate-400" />
+                </button>
+              )}
+              {isSuperAdmin && (
                         <>
                           <Button variant="primary" className="h-7 text-[10px] px-2" onClick={async () => {
                             try { await reviewAdminCancellationV2(id, { decision: 'JUSTIFIED', reason: 'Justified by admin' }); await loadWorkforceTab('cancellations'); }
